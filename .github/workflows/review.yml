@@ -1,0 +1,35 @@
+name: Agent de revue de code
+ 
+on:
+  pull_request:
+    types: [opened, synchronize]
+ 
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+ 
+jobs:
+  revue:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Récupérer le code du dépôt
+        uses: actions/checkout@v4
+ 
+      - name: Installer Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14.2"
+ 
+      - name: Installer les bibliothèques
+        run: pip install -r requirements.txt
+ 
+      - name: Lancer les tests
+        run: pytest > resultats_tests.txt 2>&1 || true
+ 
+      - name: Lancer l'agent de revue
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: python main.py

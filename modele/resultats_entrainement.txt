@@ -1,0 +1,31 @@
+Version de scikit-learn : 1.9.1
+
+===== Régression logistique =====
+              precision    recall  f1-score   support
+
+        sain       0.92      0.93      0.92        83
+  vulnérable       0.92      0.91      0.92        80
+
+    accuracy                           0.92       163
+   macro avg       0.92      0.92      0.92       163
+weighted avg       0.92      0.92      0.92       163
+
+Matrice de confusion (lignes = réalité, colonnes = prédiction) :
+[[77  6]
+ [ 7 73]]
+
+===== Random Forest =====
+              precision    recall  f1-score   support
+
+        sain       0.94      0.88      0.91        83
+  vulnérable       0.88      0.94      0.91        80
+
+    accuracy                           0.91       163
+   macro avg       0.91      0.91      0.91       163
+weighted avg       0.91      0.91      0.91       163
+
+Matrice de confusion (lignes = réalité, colonnes = prédiction) :
+[[73 10]
+ [ 5 75]]
+
+Meilleur modèle : Régression logistique (F1 = 0.92)
