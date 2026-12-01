@@ -11,7 +11,7 @@ permissions:
  
 jobs:
   revue:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Récupérer le code du dépôt
         uses: actions/checkout@v4
@@ -19,7 +19,7 @@ jobs:
       - name: Installer Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.14.2"
+          python-version: "3.14"
  
       - name: Installer les bibliothèques
         run: pip install -r requirements.txt
