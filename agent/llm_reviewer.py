@@ -11,7 +11,7 @@ from agent.prompts import CONSIGNE
 # Nom du modèle Gemini utilisé.
 # Si une erreur dit que le modèle n'existe pas, remplacez ce nom
 # par un modèle affiché dans Google AI Studio.
-MODELE = "gemini-flash-latest"
+MODELE = "gemini-3.5-flash"
  
  
 def analyser_code(code_modifie, resultats_tests, verdict_modele):
