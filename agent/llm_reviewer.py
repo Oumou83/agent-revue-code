@@ -14,12 +14,12 @@ from agent.prompts import CONSIGNE
 MODELE = "gemini-3.5-flash"
  
  
-def analyser_code(code_modifie, resultats_tests, verdict_modele):
+def analyser_code(code_modifie, resultats_tests, verdict_modele, source="la pull request"):    
     """Envoie le code à Gemini et retourne sa revue (texte)."""
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
  
     message = (
-        "Voici le code modifié dans la pull request :\n\n"
+        f"Voici le code à analyser ({source}) :\n\n"
         f"{code_modifie}\n\n"
         "Voici les résultats des tests automatiques :\n\n"
         f"{resultats_tests}\n\n"
