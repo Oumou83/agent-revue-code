@@ -50,3 +50,13 @@ def resumer(resultats):
         etat = "⚠️ potentiellement vulnérable" if r["vulnerable"] else "✅ aucune faille détectée"
         lignes.append(f"- `{r['fichier']}` : {etat} (probabilité de faille : {r['probabilite']:.0%})")
     return "\n".join(lignes)
+
+
+def analyser_texte(code):
+    """Pour l'interface Streamlit : probabilité de faille pour un code complet.
+    Retourne None si le modèle n'a pas encore été entraîné."""
+    if not os.path.exists(CHEMIN_MODELE):
+        return None
+    modele = joblib.load(CHEMIN_MODELE)
+    return float(modele.predict_proba([code])[0][1])
+    
