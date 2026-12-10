@@ -1,38 +1,47 @@
-# Agent de revue de code (Groupe 9) — version multilangage
+# CodeLens AI
 
-Agent IA qui analyse du code (Python, JavaScript, Java, PHP, C, C++) pour détecter les failles de
-sécurité, proposer des optimisations et vérifier les tests. Il produit **un rapport unique** avec,
-pour chaque problème : la ligne, la gravité (Faible, Moyen, Élevé, Critique), l'explication et une
-correction proposée. **Il ne modifie jamais le code.**
+Application Streamlit de revue de code multilangage pour Python, JavaScript, Java, PHP, C et C++.
+Elle combine des règles locales, le classifieur entraîné du projet et une vérification syntaxique
+disponible localement. Les constats sont fusionnés dans un rapport détaillé sans API d'IA externe.
 
-## Deux façons de l'utiliser
-- **Interface web** (`app.py`) : coller du code ou importer un fichier, cliquer sur « Analyser ».
-- **GitHub** (`main.py` + `.github/workflows/review.yml`) : analyse automatique de chaque pull request.
+## Fonctionnalités
+- Collage de code ou importation de fichier avec détection automatique du langage.
+- Historique SQLite persistant avec titres descriptifs, dates d'activité et classement par période.
+- Modification d'un code déjà envoyé avec conservation des versions.
+- Renommage, épinglage et suppression confirmée des conversations.
+- Analyse interactive des Pull Requests GitHub : métadonnées, fichiers modifiés, diff et revue des fichiers pris en charge.
+- Analyse locale automatique des Pull Requests via GitHub Actions ; le rapport apparaît dans les logs
+  et aucun commentaire n'est publié.
+- Export PDF des rapports.
+- Analyse statique : aucun programme soumis n'est exécuté par l'agent.
+- Docker n'est pas nécessaire. Des vérifications de syntaxe supplémentaires utilisent les outils locaux
+  disponibles (Node.js, Java, PHP, GCC ou G++); sans eux, l'analyse multilangage reste disponible.
 
-## Architecture
-- **Cerveau n°1** (local) : analyse statique par règles (`agent/regles.py`) + modèle entraîné
-  multilangage et multicatégorie (`agent/detecteur.py`, entraîné par `entrainement/entrainer_modele.py`).
-- **Cerveau n°2** (LLM via API, `agent/llm_reviewer.py`) : vérifie les constats, explique, propose les
-  corrections et traite les cas complexes.
-- **Fusion** (`agent/fusion.py`) : un seul rapport, sans doublon ni fausse alerte.
-- **Environnements isolés** (`conteneurs/`) : un conteneur Docker par langage pour vérifier la syntaxe
-  et exécuter les tests (sans réseau, mémoire et temps limités).
-- **Historique** (`agent/historique.py`, SQLite) et **export PDF** (`agent/rapport_pdf.py`).
+## Installation
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+python entrainement/entrainer_modele.py
+streamlit run app.py
+```
 
-## Installation rapide
-1. `python -m pip install -r requirements.txt`
-2. `python entrainement/entrainer_modele.py` (après `pip install -r entrainement/requirements-entrainement.txt`)
-3. `python conteneurs/construire_images.py` (Docker Desktop doit être démarré)
-4. Créer `.streamlit/secrets.toml` contenant `GEMINI_API_KEY = "votre-cle"`
-5. `streamlit run app.py`
+## Jeton GitHub (facultatif)
+Dans `.streamlit/secrets.toml` :
 
-## Conventions de tests
-| Langage | Fichier de test | Outil |
-|---|---|---|
-| Python | `test_xxx.py` | pytest |
-| JavaScript | `xxx.test.js` | node --test |
-| Java | `XxxTest.java` | JUnit 5 |
-| PHP | `XxxTest.php` | PHPUnit 11 |
-| C / C++ | `test_xxx.c` / `test_xxx.cpp` (inclut le code, affiche `[OK]` / `[ECHEC]`) | gcc / g++ |
+```toml
+GITHUB_TOKEN = "votre-token-github"
+```
 
-Des exemples complets sont fournis dans `exemples/`.
+Les variables d'environnement `GITHUB_TOKEN` ou `GH_TOKEN` sont également prises en charge.
+Le jeton est nécessaire pour accéder aux dépôts privés. Ne commitez jamais de jeton.
+
+## Pull Requests
+Dans l'application, choisissez **Analyser une Pull Request GitHub** et fournissez son URL ou une référence
+`owner/repo#numero`. Le dépôt doit être accessible au moyen de `GITHUB_TOKEN` ou `GH_TOKEN` ; l'interface
+affiche les informations de la PR, les diffs et les analyses, sans publier de commentaire.
+
+Le workflow `.github/workflows/review.yml` analyse les PR avec le même pipeline local. Il dispose uniquement
+de permissions de lecture et affiche le résultat dans les logs GitHub Actions ; aucun commentaire,
+commit ou changement du dépôt n'est publié automatiquement.

@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass
 
 from agent.categories import CATEGORIES
+from agent.contrats import Constat
 from agent.langages import LANGAGES
 
 TOUS = ("python", "javascript", "java", "php", "c", "cpp")
@@ -120,7 +121,7 @@ def _est_commentaire(ligne, langage):
     return texte.startswith(debut) or texte.startswith("/*") or texte.startswith("*")
 
 
-def analyser_regles(code, langage):
+def analyser_regles(code, langage) -> list[Constat]:
     """Applique les règles du langage à chaque ligne. Retourne une liste de constats."""
     regles = [r for r in REGLES if langage in r.langages]
     constats = []

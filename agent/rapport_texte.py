@@ -39,7 +39,6 @@ def en_markdown(rapport, titre_niveau="##"):
             l.append(f"- {o['description']}{ligne}" + _bloc_code(o.get("suggestion"), r.get("code_langage", "")))
         l.append("")
 
-    if not r.get("analyse_complete"):
-        l.append("\n_Rapport produit avec l'analyse locale uniquement (explications détaillées momentanément indisponibles)._")
+    l.append("\n_Les tests du projet ne sont pas exécutés par cette analyse statique._")
     l.append("\n_L'agent propose des corrections : il ne modifie jamais le code._")
     return "\n".join(l)

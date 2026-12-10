@@ -1,7 +1,6 @@
-google-genai
 requests
 pytest
-scikit-learn==VERSION_AFFICHEE
+scikit-learn
 joblib
 streamlit
 reportlab

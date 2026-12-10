@@ -12,63 +12,47 @@ class Langage:
     code: str              # identifiant interne (ex. : "python")
     nom: str               # nom affiché (ex. : "Python")
     extensions: tuple      # extensions de fichiers reconnues
-    image: str             # image Docker (environnement isolé) utilisée pour ce langage
     fichier_defaut: str    # nom donné au code collé sans nom de fichier
-    syntaxe: str           # commande de vérification de syntaxe ({fichier} = fichier analysé)
-    tests: str             # commande d'exécution des tests ({tests} = fichiers de tests)
     commentaire: str       # début d'un commentaire sur une ligne
     indices: tuple         # (expression régulière, poids) pour reconnaître le langage
 
 
 LANGAGES = {
     "python": Langage(
-        "python", "Python", (".py",), "agent-revue/python", "mon_code.py",
-        "python -m py_compile {fichier}",
-        "python -m pytest -q -p no:cacheprovider",
+        "python", "Python", (".py",), "extrait_python.py",
         "#",
         ((r"^\s*def \w+\(.*\)\s*(->.*)?:\s*$", 4), (r"^\s*def \w+\s*\(", 4), (r"^\s*(from \w[\w.]* )?import \w", 2),
          (r"^\s*class \w+(\(.*\))?:\s*$", 4), (r"\bself\.", 2), (r"\bprint\(", 1),
          (r"^\s*(if|for|while|elif|else|try|except)\b.*:\s*$", 2), (r"\bNone\b|\bTrue\b|\bFalse\b", 1)),
     ),
     "javascript": Langage(
-        "javascript", "JavaScript", (".js", ".mjs", ".cjs"), "agent-revue/javascript", "mon_code.js",
-        "node --check {fichier}",
-        "node --test --test-reporter=tap",
+        "javascript", "JavaScript", (".js", ".mjs", ".cjs"), "extrait_javascript.js",
         "//",
         ((r"\bfunction\s+\w+\s*\(", 3), (r"\b(const|let)\s+\w+\s*=", 3), (r"=>", 2),
          (r"\bconsole\.log\(", 3), (r"\brequire\(['\"]", 3), (r"\bmodule\.exports\b", 4),
          (r"\bdocument\.", 3), (r"===|!==", 2), (r"\bvar\s+\w+\s*=", 1)),
     ),
     "java": Langage(
-        "java", "Java", (".java",), "agent-revue/java", "MonCode.java",
-        "javac -d /tmp/out {fichier}",
-        "javac -cp /opt/junit.jar -d /tmp/out *.java && "
-        "java -jar /opt/junit.jar execute --class-path /tmp/out --scan-class-path --disable-banner",
+        "java", "Java", (".java",), "Extrait.java",
         "//",
         ((r"\bpublic\s+(final\s+)?class\s+\w+", 5), (r"\bpublic\s+static\s+void\s+main\s*\(", 5),
          (r"\bSystem\.out\.print", 4), (r"^\s*import\s+java\.", 5), (r"\b(private|public|protected)\s+[\w<>\[\]]+\s+\w+\s*\(", 3),
          (r"\bString\[\]", 2), (r"\bnew\s+\w+\s*\(", 1)),
     ),
     "php": Langage(
-        "php", "PHP", (".php",), "agent-revue/php", "mon_code.php",
-        "php -l {fichier}",
-        "php /opt/phpunit.phar --do-not-cache-result --colors=never .",
+        "php", "PHP", (".php",), "extrait_php.php",
         "//",
         ((r"<\?php", 10), (r"\$\w+\s*=", 3), (r"\becho\s", 2), (r"\$_(GET|POST|REQUEST|SERVER)\b", 5),
          (r"\$this->", 4), (r"\bfunction\s+\w+\s*\(\s*\$", 4)),
     ),
     "c": Langage(
-        "c", "C", (".c", ".h"), "agent-revue/c-cpp", "mon_code.c",
-        "gcc -fsyntax-only {fichier}",
-        "gcc -DTEST -o /tmp/programme_tests {tests} -lm && /tmp/programme_tests",
+        "c", "C", (".c", ".h"), "extrait_c.c",
         "//",
         ((r"#include\s*<(stdio|stdlib|string)\.h>", 5), (r"\bprintf\s*\(", 2), (r"\bint\s+main\s*\(", 3),
          (r"\b(malloc|free|scanf|strcpy)\s*\(", 3), (r"\bchar\s*\*?\s*\w+\s*\[", 2)),
     ),
     "cpp": Langage(
-        "cpp", "C++", (".cpp", ".cc", ".cxx", ".hpp"), "agent-revue/c-cpp", "mon_code.cpp",
-        "g++ -fsyntax-only {fichier}",
-        "g++ -DTEST -o /tmp/programme_tests {tests} && /tmp/programme_tests",
+        "cpp", "C++", (".cpp", ".cc", ".cxx", ".hpp"), "extrait_cpp.cpp",
         "//",
         ((r"#include\s*<(iostream|vector|string|map|memory)>", 6), (r"\bstd::", 5), (r"\busing\s+namespace\s+std\b", 6),
          (r"\bcout\s*<<|\bcin\s*>>", 5), (r"\bclass\s+\w+\s*\{", 2), (r"\bpublic:|\bprivate:", 3)),
@@ -109,38 +93,23 @@ def detecter_langage(code, nom_fichier=None):
     return meilleur if scores[meilleur] >= 4 else None
 
 
-def deduire_nom(code_langage, code, tests=None):
-    """Choisit un nom de fichier quand le développeur colle son code sans le nommer.
-    - Java : le fichier doit porter le nom de la classe publique (règle du langage).
-    - Si des tests sont fournis : on reprend le nom que les tests importent
-      (ex. : « from calculs import ... » -> calculs.py), sinon les tests ne trouveraient pas le code.
-    - Sinon : un nom neutre (mon_code.py, mon_code.js...)."""
-    import sys
+def deduire_nom(code_langage, code):
+    """Construit un nom de fichier parlant quand le code est collé sans nom."""
     if code_langage == "java":
         classe = re.search(r"\bpublic\s+(?:final\s+|abstract\s+)*(?:class|interface|enum|record)\s+(\w+)", code)
         if classe:
             return classe.group(1) + ".java"
-    textes_tests = "\n".join((tests or {}).values())
-    noms_tests = {os.path.splitext(os.path.basename(n))[0] for n in (tests or {})}
-    if textes_tests:
-        if code_langage == "python":
-            standard = set(getattr(sys, "stdlib_module_names", ())) | {"pytest", "unittest", "hypothesis"}
-            for module in re.findall(r"^\s*(?:from\s+(\w+)\s+import|import\s+(\w+))", textes_tests, re.M):
-                nom = module[0] or module[1]
-                if nom not in standard and nom not in noms_tests:
-                    return nom + ".py"
-        elif code_langage == "javascript":
-            trouve = re.search(r"""(?:require\(|from\s+)['"]\./([\w.-]+?)(\.[cm]?js)?['"]""", textes_tests)
-            if trouve:
-                return trouve.group(1) + (trouve.group(2) or ".js")
-        elif code_langage in ("c", "cpp"):
-            trouve = re.search(r'#include\s+"([\w.-]+\.(?:c|cc|cpp|cxx))"', textes_tests)
-            if trouve:
-                return trouve.group(1)
-        elif code_langage == "php":
-            trouve = re.search(r"""(?:require|include)(?:_once)?[^'"]*['"](?:/)?([\w.-]+\.php)['"]""", textes_tests)
-            if trouve:
-                return trouve.group(1)
+    motifs = {
+        "python": r"^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(",
+        "javascript": r"^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(",
+        "php": r"^\s*(?:public\s+|protected\s+|private\s+|static\s+|final\s+)*function\s+([A-Za-z_]\w*)\s*\(",
+    }
+    motif = motifs.get(code_langage)
+    if motif:
+        symbole = re.search(motif, code, re.MULTILINE)
+        if symbole:
+            extension = LANGAGES[code_langage].extensions[0]
+            return symbole.group(1) + extension
     return LANGAGES[code_langage].fichier_defaut
 
 

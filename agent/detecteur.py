@@ -9,6 +9,7 @@ import re
 import joblib
 
 from agent.categories import CATEGORIES, preparer_texte
+from agent.contrats import Constat
 
 CHEMIN_MODELE = os.path.join(os.path.dirname(__file__), "..", "modele", "detecteur_failles.joblib")
 SEUIL_CONFIANCE = 0.60   # en dessous, le modèle n'est pas assez sûr : on ne signale rien
@@ -33,7 +34,7 @@ def _ligne_probable(bloc, categorie):
     return bloc.debut, bloc.texte.strip().splitlines()[0][:200] if bloc.texte.strip() else ""
 
 
-def analyser_blocs(blocs, langage):
+def analyser_blocs(blocs, langage) -> list[Constat]:
     """Retourne les constats du modèle (un au maximum par bloc)."""
     paquet = charger_modele()
     if paquet is None:

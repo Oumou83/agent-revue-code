@@ -1,4 +1,4 @@
-name: Agent de revue de code
+name: CodeLens AI
 
 on:
   pull_request:
@@ -6,8 +6,7 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
-  issues: write
+  pull-requests: read
 
 jobs:
   revue:
@@ -24,12 +23,8 @@ jobs:
       - name: Installer les bibliothèques
         run: pip install -r requirements.txt
 
-      - name: Lancer les tests Python du dépôt
-        run: pytest --ignore=exemples --ignore=entrainement > resultats_tests.txt 2>&1 || true
-
       - name: Lancer l'agent de revue
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: python main.py
