@@ -1,6 +1,7 @@
 # rapport_texte.py
 # Mise en forme du rapport unique en Markdown : utilisé pour le commentaire GitHub
 # et pour l'export .md. (L'export PDF est dans rapport_pdf.py.)
+# Le rapport ne contient aucune rubrique de tests.
 
 
 def _bloc_code(code, langage=""):
@@ -37,18 +38,6 @@ def en_markdown(rapport, titre_niveau="##"):
             ligne = f" (ligne {o['ligne']})" if o.get("ligne") else ""
             l.append(f"- {o['description']}{ligne}" + _bloc_code(o.get("suggestion"), r.get("code_langage", "")))
         l.append("")
-
-    t = r["tests"]
-    l.append(f"{titre_niveau}# Tests")
-    if t["statut"] == "non exécuté":
-        l.append(f"Non exécutés : {t['message']}")
-    else:
-        l.append(f"Statut : **{t['statut']}** — réussis : {t['reussis']}, échoués : {t['echoues']}, "
-                 f"non exécutés : {t['non_executes']}")
-    if t.get("avis"):
-        l.append(f"\n{t['avis']}")
-    if t.get("tests_suggeres"):
-        l.append("\n*Tests suggérés :*" + _bloc_code(t["tests_suggeres"], r.get("code_langage", "")))
 
     if not r.get("analyse_complete"):
         l.append("\n_Rapport produit avec l'analyse locale uniquement (explications détaillées momentanément indisponibles)._")

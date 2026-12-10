@@ -34,7 +34,7 @@ def _texte_tests(tests):
 def analyser(code, nom_fichier=None, langage=None, tests=None, executer_les_tests=True,
              tests_deja_executes=None, etape=lambda message: None):
     """Analyse un fichier et retourne le rapport unique (dictionnaire).
-    - tests : {nom_fichier_test: contenu} (facultatif)
+    - tests : {nom_fichier: contenu} (facultatif, utilisé par le mode GitHub)
     - tests_deja_executes : résultats fournis de l'extérieur (mode GitHub)
     - etape : fonction appelée avec le nom de chaque étape (pour l'affichage de la progression)"""
     # 1. Chargement du code
@@ -49,7 +49,7 @@ def analyser(code, nom_fichier=None, langage=None, tests=None, executer_les_test
     langage = langage or detecter_langage(code, nom_fichier)
     if langage not in LANGAGES:
         raise ErreurAnalyse("Langage non reconnu. Importez le fichier avec son extension "
-                            "ou choisissez le langage dans les options.")
+                            "(.py, .java, .js, .php, .c, .cpp).")
     nom_fichier = nom_fichier or deduire_nom(langage, code, tests)
     blocs = decouper(code, langage)
 

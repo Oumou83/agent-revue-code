@@ -75,14 +75,6 @@ def generer_pdf(rapport):
 
     elements.append(_p("Résumé général", s_h2))
     elements.append(_p(r["resume"], s_texte))
-    compteurs = r.get("compteurs", {})
-    ligne_comptes = [[_p(g, s_badge) for g in COULEURS], [_p(str(compteurs.get(g, 0)), s_texte) for g in COULEURS]]
-    tc = Table(ligne_comptes, colWidths=[4.25 * cm] * 4)
-    style = [("GRID", (0, 0), (-1, -1), 0.4, colors.white), ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-             ("BACKGROUND", (0, 1), (-1, 1), GRIS)]
-    style += [("BACKGROUND", (i, 0), (i, 0), c) for i, c in enumerate(COULEURS.values())]
-    tc.setStyle(TableStyle(style))
-    elements += [Spacer(1, 6), tc]
 
     elements.append(_p("Problèmes et failles détectés", s_h2))
     if not r["problemes"]:
@@ -109,20 +101,6 @@ def generer_pdf(rapport):
             elements.append(_p(f"- {o['description']}{ligne}", s_texte))
             if o.get("suggestion"):
                 elements += [_code(o["suggestion"], s_code), Spacer(1, 4)]
-
-    tst = r["tests"]
-    elements.append(_p("Résultats des tests", s_h2))
-    tt = Table([[_p(x, s_texte) for x in ("Statut", "Réussis", "Échoués", "Non exécutés")],
-                [_p(tst["statut"], s_texte), _p(str(tst["reussis"]), s_texte), _p(str(tst["echoues"]), s_texte),
-                 _p(str(tst["non_executes"]), s_texte)]], colWidths=[4.25 * cm] * 4)
-    tt.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), GRIS), ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#D1D5DB"))]))
-    elements.append(tt)
-    if tst.get("message"):
-        elements.append(_p(tst["message"], s_petit))
-    if tst.get("avis"):
-        elements += [Spacer(1, 4), _p(tst["avis"], s_texte)]
-    if tst.get("tests_suggeres"):
-        elements += [_p("Tests suggérés :", s_petit), _code(tst["tests_suggeres"], s_code)]
 
     elements += [Spacer(1, 14), _p("L'agent propose des corrections : il ne modifie jamais le code original.", s_petit)]
     doc.build(elements, onFirstPage=_pied, onLaterPages=_pied)

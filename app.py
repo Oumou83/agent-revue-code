@@ -1,5 +1,8 @@
 # app.py
-# Interface web de l'agent de revue de code (une seule interface pour tous les langages).
+# Interface web de l'agent de revue de code, organisée comme une conversation :
+# - les échanges (code envoyé + réponse de l'agent) s'empilent dans la partie centrale ;
+# - la zone de saisie est fixée en bas, avec le bouton « + » pour importer un fichier ;
+# - une conversation accepte jusqu'à 12 requêtes et reste disponible dans l'historique.
 # Lancement :  streamlit run app.py
 
 import os
@@ -7,12 +10,14 @@ import os
 import streamlit as st
 
 from agent import historique
-from agent.langages import LANGAGES, detecter_langage
+from agent.langages import LANGAGES
 from agent.pipeline import ErreurAnalyse, analyser
 from agent.rapport_pdf import generer_pdf
 from agent.rapport_texte import en_markdown
 
-st.set_page_config(page_title="Revue de code", layout="wide")
+MAX_REQUETES = 12
+
+st.set_page_config(page_title="Revue de code", layout="centered")
 
 # La clé de l'API est lue dans .streamlit/secrets.toml (jamais écrite dans le code)
 if "GEMINI_API_KEY" not in os.environ:
@@ -21,183 +26,213 @@ if "GEMINI_API_KEY" not in os.environ:
     except Exception:
         pass
 
-COULEURS = {"Critique": "#B71C1C", "Élevé": "#E65100", "Moyen": "#B7791F", "Faible": "#2E7D32"}
-COULEURS_VERDICT = {"Corrections nécessaires": "#B71C1C", "Améliorations recommandées": "#B7791F",
-                    "Prêt à être intégré": "#2E7D32"}
+EXTENSIONS = [e.lstrip(".") for langage in LANGAGES.values() for e in langage.extensions]
 
 st.markdown("""
 <style>
-.block-container {max-width: 1150px; padding-top: 2rem;}
-.etiquette {display:inline-block; padding:2px 10px; border-radius:12px; color:white;
-            font-size:0.8rem; font-weight:600; margin-right:6px;}
-.verdict {padding:10px 16px; border-radius:8px; color:white; font-weight:600; display:inline-block;}
-.infos {color:#6B7280; font-size:0.9rem;}
-textarea {font-family: 'Consolas', 'Courier New', monospace !important; font-size: 0.85rem !important;}
+.block-container {max-width: 820px; padding-top: 2rem; padding-bottom: 1rem;}
+@media (max-width: 640px) {
+    .block-container {padding-left: 0.75rem; padding-right: 0.75rem;}
+}
 </style>
 """, unsafe_allow_html=True)
 
+INTRODUCTIONS = {
+    "Corrections nécessaires": "J'ai analysé votre code : il contient des failles ou des erreurs "
+                               "à corriger avant de l'intégrer.",
+    "Améliorations recommandées": "J'ai analysé votre code : il semble fonctionnel, mais quelques "
+                                  "améliorations sont recommandées.",
+    "Prêt à être intégré": "J'ai analysé votre code : je n'ai relevé aucun problème bloquant.",
+}
 
-def etiquette(texte, couleur):
-    return f'<span class="etiquette" style="background:{couleur}">{texte}</span>'
+
+DEFILEMENT_JS = """
+<script>
+try {
+    const doc = window.parent.document;
+    const zones = [doc.querySelector('[data-testid="stMain"]'),
+                   doc.querySelector('[data-testid="stAppViewContainer"]'),
+                   doc.querySelector('section.main')];
+    zones.forEach(z => { if (z) z.scrollTo({top: z.scrollHeight, behavior: 'smooth'}); });
+    window.parent.scrollTo({top: doc.body.scrollHeight, behavior: 'smooth'});
+} catch (e) {}
+</script>
+"""
+
+
+def defiler_vers_le_bas():
+    """Fait défiler la page jusqu'au bas, où apparaissent l'indicateur et la réponse."""
+    st.iframe(DEFILEMENT_JS, height=1)
+
+
+def nouvelle_conversation():
+    return {"id": None, "titre": "", "echanges": []}
 
 
 # ------------------------------------------------------------------ état de la page
-if "code" not in st.session_state:
-    st.session_state.code = ""
-    st.session_state.nom_importe = ""
-if "rapport" not in st.session_state:
-    dernieres = historique.lister(1)
-    st.session_state.rapport = historique.charger(dernieres[0]["id"]) if dernieres else None
+if "conv" not in st.session_state:
+    st.session_state.conv = nouvelle_conversation()
 
 
 def fichier_importe():
-    """Quand un fichier est importé : son contenu est placé dans la zone de code."""
-    fichier = st.session_state.get("fichier")
+    """Dès qu'un fichier est choisi avec le bouton « + », son envoi démarre."""
+    fichier = st.session_state.get("import_fichier")
     if fichier is not None:
-        st.session_state.code = fichier.getvalue().decode("utf-8", errors="replace")
-        st.session_state.nom_importe = fichier.name
+        st.session_state.a_envoyer = {"code": fichier.getvalue().decode("utf-8", errors="replace"),
+                                      "nom": fichier.name}
 
 
-# ------------------------------------------------------------------ historique (barre latérale)
-with st.sidebar:
-    st.subheader("Historique")
-    if st.button("Nouvelle analyse", use_container_width=True):
-        st.session_state.rapport = None
-        st.session_state.code = ""
-        st.session_state.nom_importe = ""
-        st.rerun()
-    analyses = historique.lister(30)
-    if not analyses:
-        st.caption("Aucune analyse pour le moment.")
-    for a in analyses:
-        if st.button(f"{a['nom_fichier']}  ·  {a['langage']}\n\n{a['date']}", key=f"h{a['id']}",
-                     use_container_width=True):
-            st.session_state.rapport = historique.charger(a["id"])
-            st.rerun()
+# ------------------------------------------------------------------ affichage
+def afficher_rapport(r, cle):
+    """Le rapport se lit comme une réponse : introduction, puis chaque faille en rubriques."""
+    st.markdown(INTRODUCTIONS.get(r["verdict"], "J'ai analysé votre code."))
 
-# ------------------------------------------------------------------ saisie
-st.title("Revue de code")
-st.caption("Collez votre code ou importez un fichier, puis lancez l'analyse. "
-           "Les corrections sont proposées : votre code n'est jamais modifié.")
-
-colonne_code, colonne_fichier = st.columns([3, 1])
-with colonne_code:
-    st.text_area("Code", key="code", height=320, label_visibility="collapsed",
-                 placeholder="Collez votre code ici...")
-with colonne_fichier:
-    st.file_uploader("Importer un fichier", key="fichier", on_change=fichier_importe,
-                     type=[e.lstrip(".") for l in LANGAGES.values() for e in l.extensions])
-    code_actuel = st.session_state.code
-    if code_actuel.strip():
-        langage_vu = detecter_langage(code_actuel, st.session_state.nom_importe or None)
-        st.caption(f"Langage détecté : {LANGAGES[langage_vu].nom if langage_vu else 'non reconnu'}")
-
-with st.expander("Options (facultatif)"):
-    o1, o2 = st.columns(2)
-    nom_saisi = o1.text_input("Nom du fichier", value=st.session_state.nom_importe,
-                              help="Facultatif. Utile si vos tests importent le code sous un nom précis.")
-    choix_langage = o2.selectbox("Langage", ["Automatique"] + [l.nom for l in LANGAGES.values()])
-    fichiers_tests = st.file_uploader("Fichiers de tests", accept_multiple_files=True,
-                                      type=[e.lstrip(".") for l in LANGAGES.values() for e in l.extensions])
-    executer_les_tests = st.checkbox("Exécuter les tests dans un environnement isolé", value=True)
-
-lancer = st.button("Analyser", type="primary")
-
-# ------------------------------------------------------------------ analyse
-if lancer:
-    if not st.session_state.code.strip():
-        st.warning("Collez du code ou importez un fichier avant de lancer l'analyse.")
-    else:
-        langage = None if choix_langage == "Automatique" else \
-            next(l.code for l in LANGAGES.values() if l.nom == choix_langage)
-        tests = {f.name: f.getvalue().decode("utf-8", errors="replace") for f in (fichiers_tests or [])}
-        with st.status("Chargement", expanded=True) as statut:
-            vues = []
-
-            def etape(message):
-                if message not in vues:
-                    vues.append(message)
-                    statut.update(label=message)
-                    st.write(message)
-
-            try:
-                rapport = analyser(st.session_state.code, nom_fichier=nom_saisi.strip() or None,
-                                   langage=langage, tests=tests, executer_les_tests=executer_les_tests,
-                                   etape=etape)
-                historique.enregistrer(rapport)
-                st.session_state.rapport = rapport
-                statut.update(label="Analyse terminée", state="complete", expanded=False)
-                st.rerun()   # met à jour l'historique de la barre latérale
-            except ErreurAnalyse as erreur:
-                statut.update(label="Analyse impossible", state="error")
-                st.error(str(erreur))
-            except Exception as erreur:   # erreur inattendue : message simple
-                statut.update(label="Analyse impossible", state="error")
-                st.error(f"Une erreur inattendue est survenue : {erreur}")
-
-# ------------------------------------------------------------------ rapport unique
-r = st.session_state.rapport
-if r:
-    st.divider()
-    st.subheader(f"Rapport : {r['nom_fichier']}")
-    st.markdown(f'<span class="infos">{r["langage"]} · {r["nb_lignes"]} lignes · {r["date"]}</span>',
-                unsafe_allow_html=True)
-    st.markdown(f'<div class="verdict" style="background:{COULEURS_VERDICT.get(r["verdict"], "#374151")}">'
-                f'{r["verdict"]}</div>', unsafe_allow_html=True)
-    st.write("")
-    st.write(r["resume"])
-    st.markdown(" ".join(etiquette(f"{g} : {n}", COULEURS[g]) for g, n in r["compteurs"].items() if n),
-                unsafe_allow_html=True)
-
-    st.markdown("#### Problèmes détectés")
-    if not r["problemes"]:
-        st.success("Aucun problème détecté.")
     for i, p in enumerate(r["problemes"], start=1):
-        with st.expander(f"{i}. [{p['gravite']}]  {p['titre']}  —  ligne {p['ligne']}",
-                         expanded=p["gravite"] == "Critique"):
-            st.markdown(etiquette(p["gravite"], COULEURS.get(p["gravite"], "#374151")), unsafe_allow_html=True)
-            if p.get("extrait"):
-                st.caption("Code concerné")
-                st.code(p["extrait"], language=r["code_langage"])
-            st.write(p["explication"])
-            if p.get("correction"):
-                st.caption("Correction proposée (bouton en haut à droite pour copier)")
-                st.code(p["correction"], language=r["code_langage"])
-            elif p.get("conseil"):
-                st.caption("Correction proposée")
-                st.write(p["conseil"])
+        st.markdown(f"#### {i}. {p['titre']}")
+        niveau = f"**Gravité :** {p['gravite']}"
+        if p.get("ligne"):
+            niveau += f"  ·  **Ligne :** {p['ligne']}"
+        st.markdown(niveau)
+        if p.get("probleme"):
+            st.markdown(f"**Le problème :** {p['probleme']}")
+        if p.get("cause"):
+            st.markdown(f"**Pourquoi cela arrive :** {p['cause']}")
+        if p.get("risque"):
+            st.markdown(f"**Risque :** {p['risque']}")
+        if p.get("partie"):
+            st.markdown(f"**Partie concernée :** {p['partie']}")
+        if p.get("extrait"):
+            st.code(p["extrait"], language=r["code_langage"] or None)
+        if p.get("solution"):
+            st.markdown(f"**Comment le corriger :** {p['solution']}")
+        if p.get("correction"):
+            st.markdown("**Exemple de code corrigé :**")
+            st.code(p["correction"], language=r["code_langage"] or None)
+
+    if not r["problemes"]:
+        st.write("Aucun problème à signaler.")
 
     if r.get("optimisations"):
-        st.markdown("#### Optimisations proposées")
+        st.markdown("#### Optimisations possibles")
         for o in r["optimisations"]:
-            st.write(f"- {o['description']}" + (f" (ligne {o['ligne']})" if o.get("ligne") else ""))
+            ligne = f" (ligne {o['ligne']})" if o.get("ligne") else ""
+            st.markdown(f"- {o['description']}{ligne}")
             if o.get("suggestion"):
-                st.code(o["suggestion"], language=r["code_langage"])
-
-    st.markdown("#### Tests")
-    t = r["tests"]
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Réussis", t["reussis"])
-    c2.metric("Échoués", t["echoues"])
-    c3.metric("Non exécutés", t["non_executes"])
-    st.caption(t.get("message", ""))
-    if t.get("avis"):
-        st.write(t["avis"])
-    if t.get("tests_suggeres"):
-        st.caption("Tests suggérés")
-        st.code(t["tests_suggeres"], language=r["code_langage"])
-    if t.get("sortie"):
-        with st.expander("Détail de l'exécution des tests"):
-            st.code(t["sortie"], language="text")
+                st.code(o["suggestion"], language=r["code_langage"] or None)
 
     if not r.get("analyse_complete"):
-        st.info("Les explications détaillées sont momentanément indisponibles : "
-                "ce rapport repose sur l'analyse locale.")
+        st.caption("Les explications détaillées sont momentanément indisponibles : "
+                   "ce rapport repose sur l'analyse locale.")
 
-    st.divider()
-    e1, e2, _ = st.columns([1, 1, 3])
     base = os.path.splitext(r["nom_fichier"])[0]
+    e1, e2, _ = st.columns([1, 1, 2])
     e1.download_button("Exporter en PDF", data=generer_pdf(r), file_name=f"revue_{base}.pdf",
-                       mime="application/pdf", use_container_width=True)
+                       mime="application/pdf", width="stretch", key=f"pdf_{cle}")
     e2.download_button("Exporter en Markdown", data=en_markdown(r), file_name=f"revue_{base}.md",
-                       mime="text/markdown", use_container_width=True)
+                       mime="text/markdown", width="stretch", key=f"md_{cle}")
+
+
+def afficher_echange(echange, rang):
+    with st.chat_message("user"):
+        with st.expander(f"Code soumis : {echange['nom_fichier']} · {echange['langage'] or 'langage inconnu'}"
+                         f" · {echange['nb_lignes']} lignes"):
+            st.code(echange["code"], language=echange["code_langage"] or None)
+    with st.chat_message("assistant"):
+        if echange.get("erreur"):
+            st.error(echange["erreur"])
+        else:
+            rapport = dict(echange["rapport"], code_source=echange["code"])
+            afficher_rapport(rapport, rang)
+
+
+def ajouter_echange(echange):
+    conv = st.session_state.conv
+    conv["echanges"].append(echange)
+    if not conv["titre"]:
+        conv["titre"] = echange["nom_fichier"]
+    conv["id"] = historique.enregistrer(conv)
+
+
+def traiter_envoi(code, nom_importe):
+    """Affiche la requête, puis l'indicateur d'analyse à l'endroit où arrivera la réponse."""
+    nb_lignes = len(code.splitlines())
+    with st.chat_message("user"):
+        st.code(code, language=None)
+    defiler_vers_le_bas()
+    with st.chat_message("assistant"):
+        with st.status("Votre code est en cours d'analyse…", expanded=True) as statut:
+            try:
+                rapport = analyser(code, nom_fichier=nom_importe or None, tests=None,
+                                   executer_les_tests=False,
+                                   etape=lambda m: statut.update(
+                                       label=f"Votre code est en cours d'analyse : {m.lower()}…"))
+                echange = {"date": rapport["date"], "code": code, "nom_fichier": rapport["nom_fichier"],
+                           "langage": rapport["langage"], "code_langage": rapport["code_langage"],
+                           "nb_lignes": rapport["nb_lignes"], "rapport": rapport, "erreur": None}
+            except ErreurAnalyse as erreur:
+                echange = _echange_erreur(code, nb_lignes, str(erreur))
+            except Exception as erreur:   # erreur inattendue : message simple
+                echange = _echange_erreur(code, nb_lignes, f"Une erreur inattendue est survenue : {erreur}")
+            statut.update(label="Analyse terminée", state="complete", expanded=False)
+    ajouter_echange(echange)
+    st.session_state.defiler = True
+    st.rerun()   # la réponse s'affiche à sa place, avec les échanges précédents
+
+
+def _echange_erreur(code, nb_lignes, message):
+    return {"date": "", "code": code, "nom_fichier": "code", "langage": "", "code_langage": "",
+            "nb_lignes": nb_lignes, "rapport": None, "erreur": message}
+
+
+# ------------------------------------------------------------------ barre latérale : historique
+with st.sidebar:
+    if st.button("Nouvelle conversation", width="stretch"):
+        st.session_state.conv = nouvelle_conversation()
+        st.rerun()
+    st.caption("Historique")
+    conversations = historique.lister(30)
+    if not conversations:
+        st.caption("Aucune conversation pour le moment.")
+    for c in conversations:
+        if st.button(f"{c['titre']} · {c['nb']} requête(s)", key=f"h{c['id']}",
+                     help=c["date"], width="stretch"):
+            st.session_state.conv = historique.charger(c["id"])
+            st.rerun()
+
+# ------------------------------------------------------------------ contenu de la conversation
+conv = st.session_state.conv
+if not conv["echanges"]:
+    st.title("Revue de code")
+    st.caption("Collez votre code dans la zone de saisie en bas de page, ou importez un fichier avec le "
+               "bouton +. Le langage est détecté automatiquement. Votre code n'est jamais modifié.")
+for rang, echange in enumerate(conv["echanges"]):
+    afficher_echange(echange, rang)
+
+# ------------------------------------------------------------------ zone de saisie fixée en bas
+limite_atteinte = len(conv["echanges"]) >= MAX_REQUETES
+with st.bottom:
+    if limite_atteinte:
+        st.caption(f"Cette conversation a atteint la limite de {MAX_REQUETES} requêtes. "
+                   "Démarrez une nouvelle conversation pour continuer.")
+    colonne_plus, colonne_saisie = st.columns([1, 12], vertical_alignment="bottom")
+    with colonne_plus:
+        with st.popover("+", help="Importer un fichier de code", disabled=limite_atteinte):
+            st.file_uploader("Fichier de code", type=EXTENSIONS, key="import_fichier",
+                             on_change=fichier_importe)
+    with colonne_saisie:
+        saisie = st.chat_input("Collez votre code ici…", disabled=limite_atteinte)
+
+# ------------------------------------------------------------------ envoi
+envoi = st.session_state.pop("a_envoyer", None)
+if saisie and saisie.strip():
+    envoi = {"code": saisie, "nom": ""}
+
+if envoi is not None and not limite_atteinte:
+    if not envoi["code"].strip():
+        st.warning("Collez du code ou importez un fichier avant de lancer l'analyse.")
+    else:
+        traiter_envoi(envoi["code"], envoi["nom"])
+
+# Après une analyse, la page descend vers la nouvelle réponse
+if st.session_state.pop("defiler", False):
+    defiler_vers_le_bas()

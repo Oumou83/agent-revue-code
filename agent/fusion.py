@@ -29,6 +29,13 @@ def _texte(valeur):
     return str(valeur).strip() if valeur not in (None, "") else ""
 
 
+def _explication(probleme, cause, risque, solution):
+    """Texte continu reprenant les rubriques (utilisé par les exports PDF et Markdown)."""
+    morceaux = [probleme, f"Pourquoi : {cause}" if cause else "", f"Risque : {risque}" if risque else "",
+                f"Solution : {solution}" if solution else ""]
+    return "\n\n".join(m for m in morceaux if m)
+
+
 def appliquer_verifications(constats, reponses):
     """Applique les vérifications du cerveau n°2 : fausses alertes retirées, explications et
     corrections ajoutées, problèmes supplémentaires intégrés."""
@@ -56,12 +63,15 @@ def appliquer_verifications(constats, reponses):
         if c["source"] == "modele" and v is None and c["id"] in envoyes:
             continue                                   # constat du modèle ignoré par la vérification : retiré
         p = {k: c[k] for k in ("ligne", "categorie", "gravite", "titre", "explication", "extrait")}
-        p["conseil"] = c["correction"]
-        p["correction"] = ""
+        p.update({"probleme": c["explication"], "cause": "", "risque": "", "partie": "",
+                  "solution": c["correction"], "conseil": c["correction"], "correction": ""})
         if v:
             p["gravite"] = gravite_valide(v.get("gravite"), c["gravite"])
-            p["explication"] = _texte(v.get("explication")) or p["explication"]
+            p["probleme"] = _texte(v.get("probleme")) or p["probleme"]
+            p["cause"], p["risque"] = _texte(v.get("cause")), _texte(v.get("risque"))
+            p["partie"], p["solution"] = _texte(v.get("partie")), _texte(v.get("solution"))
             p["correction"] = _texte(v.get("correction"))
+            p["explication"] = _explication(p["probleme"], p["cause"], p["risque"], p["solution"])
         problemes.append(p)
 
     deja = {(p["ligne"], p["categorie"]) for p in problemes}
@@ -74,12 +84,16 @@ def appliquer_verifications(constats, reponses):
         if (ligne, categorie) in deja:
             continue
         deja.add((ligne, categorie))
+        probleme = _texte(s.get("probleme")) or CATEGORIES[categorie]["explication"]
+        cause, risque = _texte(s.get("cause")), _texte(s.get("risque"))
+        solution = _texte(s.get("solution")) or CATEGORIES[categorie]["correction"]
         problemes.append({
             "ligne": ligne, "categorie": categorie,
             "gravite": gravite_valide(s.get("gravite"), CATEGORIES[categorie]["gravite"]),
             "titre": _texte(s.get("titre")) or CATEGORIES[categorie]["libelle"],
-            "explication": _texte(s.get("explication")) or CATEGORIES[categorie]["explication"],
-            "extrait": "", "conseil": "", "correction": _texte(s.get("correction")),
+            "probleme": probleme, "cause": cause, "risque": risque, "partie": "",
+            "solution": solution, "explication": _explication(probleme, cause, risque, solution),
+            "extrait": "", "conseil": solution, "correction": _texte(s.get("correction")),
         })
 
     problemes.sort(key=lambda p: (RANG_GRAVITE.get(p["gravite"], 9), p["ligne"]))
@@ -100,8 +114,7 @@ def verdict(problemes, tests):
 def resume_general(problemes, tests, resumes_llm):
     compteurs = {g: sum(1 for p in problemes if p["gravite"] == g) for g in GRAVITES}
     if problemes:
-        details = ", ".join(f"{n} {g.lower()}" for g, n in compteurs.items() if n)
-        phrase = f"{len(problemes)} problème(s) détecté(s) : {details}."
+        phrase = "Des points à corriger ont été relevés dans le code."
     else:
         phrase = "Aucun problème de sécurité ou de qualité détecté."
     if tests.get("statut") == "réussi":
@@ -116,9 +129,6 @@ def resume_general(problemes, tests, resumes_llm):
 def construire_rapport(nom_fichier, langage, nb_lignes, constats, reponses, tests, analyse_complete):
     problemes, optimisations, avis_tests, resumes = appliquer_verifications(constats, reponses)
     tests = dict(tests)
-    if avis_tests:
-        tests["avis"] = _texte(avis_tests[0].get("avis"))
-        tests["tests_suggeres"] = _texte(avis_tests[0].get("tests_suggeres"))
     resume, compteurs = resume_general(problemes, tests, resumes)
     return {
         "date": datetime.now().strftime("%d/%m/%Y %H:%M"),
