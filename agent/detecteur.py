@@ -1,62 +1,67 @@
 # detecteur.py
-# "Cerveau n°1" de l'agent : notre propre modèle, entraîné avec un dataset.
-# Il donne, pour chaque fichier Python modifié, la probabilité que le code soit vulnérable.
- 
+# Cerveau n°1 — partie B : notre modèle d'apprentissage automatique.
+# Pour chaque bloc de code, il prédit la catégorie de vulnérabilité (ou « aucune »).
+# Il complète les règles : il repère des formes de failles que les règles ne connaissent pas.
+
 import os
- 
+import re
+
 import joblib
+
+from agent.categories import CATEGORIES, preparer_texte
+
 CHEMIN_MODELE = os.path.join(os.path.dirname(__file__), "..", "modele", "detecteur_failles.joblib")
-SEUIL = 0.5  # au-dessus de 50 %, on considère le code comme vulnérable
- 
- 
-def _lignes_ajoutees(patch):
-    """Garde seulement les lignes ajoutées (celles qui commencent par +)."""
-    return "\n".join(
-        ligne[1:] for ligne in patch.splitlines()
-        if ligne.startswith("+") and not ligne.startswith("+++")
-    )
- 
- 
-def analyser_fichiers(fichiers):
-    """Retourne la liste des résultats du modèle, fichier par fichier."""
-    if not os.path.exists(CHEMIN_MODELE):
-        return None  # le modèle n'a pas encore été entraîné
- 
-    modele = joblib.load(CHEMIN_MODELE)
-    resultats = []
-    for fichier in fichiers:
-        if not fichier["filename"].endswith(".py") or "patch" not in fichier:
+SEUIL_CONFIANCE = 0.60   # en dessous, le modèle n'est pas assez sûr : on ne signale rien
+
+_cache = {}
+
+
+def charger_modele():
+    """Charge le modèle une seule fois (puis le garde en mémoire)."""
+    if "modele" not in _cache:
+        _cache["modele"] = joblib.load(CHEMIN_MODELE) if os.path.exists(CHEMIN_MODELE) else None
+    return _cache["modele"]
+
+
+def _ligne_probable(bloc, categorie):
+    """Cherche dans le bloc la ligne la plus probablement concernée par la catégorie prédite."""
+    indices = CATEGORIES.get(categorie, {}).get("indices", [])
+    import_ = re.compile(r"^\s*(import|from|#include|using|require|package)\b")
+    for i, ligne in enumerate(bloc.texte.splitlines()):
+        if ligne.strip() and not import_.match(ligne) and any(re.search(motif, ligne) for motif in indices):
+            return bloc.debut + i, ligne.strip()
+    return bloc.debut, bloc.texte.strip().splitlines()[0][:200] if bloc.texte.strip() else ""
+
+
+def analyser_blocs(blocs, langage):
+    """Retourne les constats du modèle (un au maximum par bloc)."""
+    paquet = charger_modele()
+    if paquet is None:
+        return []
+    modele = paquet["pipeline"]
+    # Le dataset ne contient pas de C pur : le C utilise les connaissances apprises sur le C++
+    langage_modele = "cpp" if langage == "c" else langage
+    textes = [preparer_texte(b.texte, langage_modele) for b in blocs]
+    probabilites = modele.predict_proba(textes)
+    classes = list(modele.classes_)
+
+    constats = []
+    for bloc, probas in zip(blocs, probabilites):
+        indice = int(probas.argmax())
+        categorie, confiance = classes[indice], float(probas[indice])
+        if categorie == "aucune" or confiance < SEUIL_CONFIANCE or categorie not in CATEGORIES:
             continue
-        code = _lignes_ajoutees(fichier["patch"])
-        if not code.strip():
-            continue
-        probabilite = float(modele.predict_proba([code])[0][1])
-        resultats.append({
-            "fichier": fichier["filename"],
-            "probabilite": probabilite,
-            "vulnerable": probabilite >= SEUIL,
+        ligne, extrait = _ligne_probable(bloc, categorie)
+        constats.append({
+            "source": "modele",
+            "ligne": ligne,
+            "categorie": categorie,
+            "gravite": CATEGORIES[categorie]["gravite"],
+            "titre": CATEGORIES[categorie]["libelle"],
+            "explication": CATEGORIES[categorie]["explication"],
+            "correction": CATEGORIES[categorie]["correction"],
+            "extrait": extrait[:200],
+            "bloc": (bloc.debut, bloc.fin),
+            "confiance": round(confiance, 3),   # usage interne uniquement (jamais affiché)
         })
-    return resultats
- 
- 
-def resumer(resultats):
-    """Transforme les résultats en texte lisible (Markdown)."""
-    if resultats is None:
-        return "Modèle de détection non disponible (fichier du modèle introuvable)."
-    if not resultats:
-        return "Aucun fichier Python à analyser."
-    lignes = []
-    for r in resultats:
-        etat = "⚠️ potentiellement vulnérable" if r["vulnerable"] else "✅ aucune faille détectée"
-        lignes.append(f"- `{r['fichier']}` : {etat} (probabilité de faille : {r['probabilite']:.0%})")
-    return "\n".join(lignes)
-
-
-def analyser_texte(code):
-    """Pour l'interface Streamlit : probabilité de faille pour un code complet.
-    Retourne None si le modèle n'a pas encore été entraîné."""
-    if not os.path.exists(CHEMIN_MODELE):
-        return None
-    modele = joblib.load(CHEMIN_MODELE)
-    return float(modele.predict_proba([code])[0][1])
-    
+    return constats

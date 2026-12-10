@@ -1,32 +1,32 @@
 name: Agent de revue de code
- 
+
 on:
   pull_request:
     types: [opened, synchronize]
- 
+
 permissions:
   contents: read
   pull-requests: write
   issues: write
- 
+
 jobs:
   revue:
     runs-on: ubuntu-24.04
     steps:
       - name: Récupérer le code du dépôt
         uses: actions/checkout@v4
- 
+
       - name: Installer Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.14"
- 
+
       - name: Installer les bibliothèques
         run: pip install -r requirements.txt
- 
-      - name: Lancer les tests
-        run: pytest > resultats_tests.txt 2>&1 || true
- 
+
+      - name: Lancer les tests Python du dépôt
+        run: pytest --ignore=exemples --ignore=entrainement > resultats_tests.txt 2>&1 || true
+
       - name: Lancer l'agent de revue
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

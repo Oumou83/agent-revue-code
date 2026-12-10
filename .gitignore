@@ -1,1 +1,14 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+# Secrets : ne JAMAIS envoyer sur GitHub
 .streamlit/secrets.toml
+
+# Historique local des analyses (base SQLite)
+donnees/
+
+# Résultats temporaires
+resultats_tests.txt
