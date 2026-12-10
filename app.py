@@ -18,7 +18,7 @@ import streamlit as st
 from agent import historique
 from agent.langages import LANGAGES
 from agent.github_review import analyser_pull_request as examiner_pull_request
-from agent.pipeline import ErreurAnalyse, analyser
+from agent.pipeline import ErreurAnalyse, LangageNonReconnu, analyser
 from agent.rapport_pdf import generer_pdf
 
 MAX_REQUETES = 12
@@ -42,12 +42,13 @@ EXTENSIONS = [e.lstrip(".") for langage in LANGAGES.values() for e in langage.ex
 # Couleurs de gravité : utilisées uniquement à l'intérieur des rapports
 GRAVITE_COULEUR = {"Critique": "#B42318", "Élevé": "#C4320A", "Moyen": "#B54708", "Faible": "#067647"}
 LOGO_SVG = """
-<svg class="logo-mark" viewBox="0 0 48 48" role="img" aria-label="CodeLens AI">
-  <rect x="1" y="1" width="46" height="46" rx="14" fill="#147D75"/>
-  <path d="m18 15-8 9 8 9m12-18 8 9-8 9" fill="none" stroke="#fff"
-        stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="27" cy="24" r="7" fill="#147D75" stroke="#fff" stroke-width="2.5"/>
-  <path d="m32 29 6 6" fill="none" stroke="#fff" stroke-width="2.8" stroke-linecap="round"/>
+<svg class="logo-mark" viewBox="0 0 52 52" role="img" aria-label="CodeLens AI">
+  <rect x="1" y="1" width="50" height="50" rx="15" fill="#142D4E"/>
+  <path d="m17 16-8 10 8 10m7-20-5 20" fill="none" stroke="#72D6C8"
+        stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="34" cy="21" r="9" fill="#F4F7FA" stroke="#147D75" stroke-width="2.8"/>
+  <path d="m40.5 27.5 6 6" fill="none" stroke="#72D6C8"
+        stroke-width="3.2" stroke-linecap="round"/>
 </svg>
 """
 
@@ -59,14 +60,15 @@ html, body, [class*="css"] {font-family: Inter, ui-sans-serif, system-ui, -apple
 [data-testid="stAppViewContainer"] {background:var(--white);}
 [data-testid="stHeader"] {background:transparent;}
 .block-container {max-width:1080px; padding:2rem 2rem 1rem;}
+[data-testid="stMainBlockContainer"] {padding-bottom:12rem !important;}
 [data-testid="stSidebar"] {background:var(--canvas); border-right:1px solid var(--border);}
 [data-testid="stSidebarUserContent"] {padding-top:1rem;}
 [data-testid="stSidebar"] [data-testid="stButton"] button {border-radius:10px;}
 [data-testid="stBaseButton-primary"] {background:var(--teal); border-color:var(--teal);}
 [data-testid="stBaseButton-primary"]:hover {background:#116B64; border-color:#116B64;}
-.logo-agent {display:flex; align-items:center; gap:12px; margin:0 0 1.5rem; color:var(--navy);}
-.logo-mark {width:46px; height:46px; flex:none;}
-.logo-agent strong {display:block; font-size:1.2rem; line-height:1.1; letter-spacing:-.025em;}
+.logo-agent {display:flex; align-items:center; gap:13px; margin:-.15rem 0 .85rem; color:var(--navy);}
+.logo-mark {width:54px; height:54px; flex:none;}
+.logo-agent strong {display:block; font-size:1.42rem; line-height:1.1; letter-spacing:-.025em;}
 .logo-agent small {display:block; margin-top:5px; color:var(--muted); font-size:.78rem; font-weight:450;}
 .sidebar-section {margin:.85rem 0 .35rem; color:var(--muted); font-size:.72rem;
                   font-weight:700; letter-spacing:.08em; text-transform:uppercase;}
@@ -110,7 +112,7 @@ html, body, [class*="css"] {font-family: Inter, ui-sans-serif, system-ui, -apple
     padding:.55rem .75rem; margin-left:auto;
 }
 [class*="st-key-history-item"] {
-    box-sizing:border-box; margin:.3rem 0; padding:.3rem .28rem .12rem;
+    box-sizing:border-box; margin:.16rem 0; padding:.16rem .22rem .08rem;
     background:#fff; border:1px solid var(--border); border-radius:12px;
     transition:border-color .15s, box-shadow .15s;
 }
@@ -137,11 +139,64 @@ html, body, [class*="css"] {font-family: Inter, ui-sans-serif, system-ui, -apple
     justify-content:flex-start; border:0; padding:.35rem .55rem; white-space:nowrap; font-size:.88rem;}
 [class*="st-key-history-item"] [data-testid="stButton"] button {justify-content:flex-start;
     text-align:left; white-space:normal; overflow-wrap:anywhere; line-height:1.35;
-    height:auto; border:0; min-height:2.35rem; padding:.45rem .65rem;}
+    height:auto; border:0; min-height:2.05rem; padding:.32rem .55rem;}
 [class*="st-key-history-item"] [data-testid="stButton"] button[kind="tertiary"] {
     color:var(--navy); background:transparent;}
 [class*="st-key-history-item"] [data-testid="stCaptionContainer"] p {
-    margin:-.18rem .65rem .12rem; color:var(--muted); font-size:.71rem; line-height:1.2;}
+    margin:-.2rem .55rem .08rem; color:var(--muted); font-size:.68rem; line-height:1.15;}
+.st-key-history-list {
+    max-height:min(54vh, 560px); overflow-y:auto; overflow-x:hidden;
+    padding-right:.18rem; scrollbar-width:thin; scrollbar-color:#AAB8C8 transparent;
+}
+.st-key-history-list::-webkit-scrollbar {width:6px;}
+.st-key-history-list::-webkit-scrollbar-thumb {background:#AAB8C8; border-radius:8px;}
+[class*="st-key-code-block-"] {position:relative;}
+[class*="st-key-code-block-"] button[aria-label="Copy to clipboard"] {display:none !important;}
+[class*="st-key-code-block-"] [data-testid="stCode"] pre {
+    padding-right:3rem !important; padding-bottom:2.5rem !important;
+}
+[class*="st-key-code-actions-"] {
+    position:absolute !important; right:.55rem; bottom:.55rem; z-index:3;
+    width:max-content; opacity:0; pointer-events:none; transition:opacity .15s ease;
+}
+[class*="st-key-code-block-"]:hover [class*="st-key-code-actions-"],
+[class*="st-key-code-block-"]:focus-within [class*="st-key-code-actions-"] {
+    opacity:1; pointer-events:auto;
+}
+[class*="st-key-code-actions-"] [data-testid="stHorizontalBlock"] {
+    width:max-content !important; gap:.3rem !important; flex-wrap:nowrap !important;
+}
+[class*="st-key-code-actions-"] [data-testid="column"] {
+    flex:0 0 2.25rem !important; width:2.25rem !important; min-width:2.25rem !important;
+}
+[class*="st-key-code-actions-"] [data-testid="stButton"] button,
+.copy-control button {
+    display:flex; align-items:center; justify-content:center;
+    width:2.15rem !important; height:2.15rem; min-height:2.15rem !important;
+    padding:0 !important; border:1px solid var(--border); border-radius:9px;
+    background:var(--white); color:var(--muted); box-shadow:0 1px 4px #142D4E12;
+}
+[class*="st-key-code-actions-"] [data-testid="stButton"] button p {
+    position:absolute; width:1px; height:1px; padding:0; margin:-1px;
+    overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0;
+}
+[class*="st-key-code-actions-"] [data-testid="stButton"] button:hover,
+.copy-control button:hover {
+    color:var(--teal); border-color:#B8D7D3; background:var(--canvas);
+}
+.copy-control button svg {
+    width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.7;
+    stroke-linecap:round; stroke-linejoin:round;
+}
+.copy-control button:focus-visible,
+[class*="st-key-code-actions-"] button:focus-visible {
+    outline:2px solid var(--teal); outline-offset:2px;
+}
+.st-key-theme-toggle {display:flex; justify-content:flex-end; margin-top:.25rem;}
+.st-key-theme-toggle button {
+    width:2.5rem; height:2.5rem; min-height:2.5rem; padding:0;
+    justify-content:center; border-radius:50%;
+}
 [class*="st-key-history-item"] [data-testid="stButton"] button[kind="primary"] {
     background:var(--teal) !important; color:#fff !important; font-weight:650;}
 [class*="st-key-history-item"] [data-testid="stButton"] button[kind="primary"]:hover {
@@ -174,6 +229,9 @@ div[class*="st-key-edition-zone"] [data-testid="stButton"] button {
     .pr-form {padding:1rem;}
     .composer-hint {font-size:.68rem;}
 }
+@media (hover: none) {
+    [class*="st-key-code-actions-"] {opacity:1; pointer-events:auto;}
+}
 @media (max-width: 420px) {
     [class*="st-key-home-cards"] [data-testid="stHorizontalBlock"] {flex-direction:column;}
     [class*="st-key-home-cards"] [data-testid="column"] {width:100%; flex:1 1 100%; min-width:0;}
@@ -182,6 +240,66 @@ div[class*="st-key-edition-zone"] [data-testid="stButton"] button {
 }
 </style>
 """, unsafe_allow_html=True)
+
+# The URL query parameter persists the appearance choice across reloads and navigation.
+if "theme" not in st.session_state:
+    st.session_state.theme = "dark" if st.query_params.get("theme") == "dark" else "light"
+if st.session_state.theme == "dark":
+    st.markdown("""
+    <style>
+    :root {
+        color-scheme: dark;
+        --navy:#E2E8F0; --teal:#2DD4BF; --canvas:#111B2E; --white:#0B1220;
+        --muted:#A7B4C7; --border:#29384E;
+    }
+    [data-testid="stApp"], [data-testid="stAppViewContainer"], [data-testid="stMain"],
+    [data-testid="stBottom"], [data-testid="stBottomBlockContainer"] {
+        background:#0B1220 !important; color:#E2E8F0;
+    }
+    [data-testid="stSidebar"] {background:#111B2E !important; border-color:#29384E;}
+    [data-testid="stMarkdownContainer"], [data-testid="stMarkdownContainer"] p,
+    [data-testid="stChatMessage"], [data-testid="stCaptionContainer"] p,
+    [data-testid="stWidgetLabel"] p, label {color:#D7E0EC;}
+    [data-testid="stChatInput"] > div, [data-testid="stChatInput"] textarea,
+    [data-testid="stTextArea"] textarea, [data-testid="stTextInput"] input,
+    [data-testid="stSelectbox"] [role="combobox"] {
+        background:#111B2E !important; color:#E2E8F0 !important; border-color:#35465E !important;
+    }
+    [data-testid="stChatInput"] textarea::placeholder, textarea::placeholder,
+    input::placeholder {color:#91A0B5 !important;}
+    [data-testid="stExpander"], [class*="st-key-home-code-card"],
+    [class*="st-key-home-pr-card"], [class*="st-key-history-item"],
+    [class*="st-key-pr-form"], .pr-header,
+    [class*="st-key-user-bubble"] [data-testid="stChatMessage"] {
+        background:#111B2E !important; border-color:#29384E !important; color:#E2E8F0;
+    }
+    [data-testid="stPopoverBody"], [data-testid="stPopoverBody"] > div {
+        background:#162235 !important; border-color:#35465E !important; color:#E2E8F0;
+    }
+    [data-testid="stBaseButton-secondary"], [data-testid="stBaseButton-tertiary"],
+    [data-testid="stDownloadButton"] button,
+    div[class*="st-key-message-actions"] [data-testid="stButton"] button {
+        background:#162235 !important; border-color:#35465E !important; color:#D7E0EC !important;
+    }
+    [class*="st-key-code-actions-"] [data-testid="stButton"] button,
+    .copy-control button {
+        background:#162235 !important; border-color:#35465E !important; color:#D7E0EC !important;
+    }
+    [data-testid="stBaseButton-secondary"]:hover,
+    [data-testid="stBaseButton-tertiary"]:hover {background:#20334A !important;}
+    [class*="st-key-home-code-card"] [data-testid="stButton"] button,
+    [class*="st-key-home-pr-card"] [data-testid="stButton"] button {color:#E2E8F0;}
+    [class*="st-key-home-code-card"] [data-testid="stMarkdownContainer"] p,
+    [class*="st-key-home-pr-card"] [data-testid="stMarkdownContainer"] p {color:#A7B4C7;}
+    [data-testid="stCode"], pre, code {background:#101827 !important; color:#D7E0EC;}
+    .empty-state h1, .titre-conversation, .pr-header h2, .pr-file-title {color:#E2E8F0;}
+    .empty-state p, .infos, .pr-meta, .composer-hint {color:#A7B4C7;}
+    [data-testid="stAlert"] {background:#162235; color:#E2E8F0;}
+    [data-testid="stHorizontalBlock"] hr {border-color:#29384E;}
+    .st-key-history-list {scrollbar-color:#52657E transparent;}
+    .st-key-history-list::-webkit-scrollbar-thumb {background:#52657E;}
+    </style>
+    """, unsafe_allow_html=True)
 
 INTRODUCTIONS = {
     "Corrections nécessaires": "J'ai analysé votre code : il contient des failles ou des erreurs "
@@ -196,9 +314,23 @@ def nouvelle_conversation():
     return {"id": None, "titre": "", "echanges": [], "epingle": False, "github": {}}
 
 
+def conversation_depuis_url():
+    identifiant = st.query_params.get("conversation")
+    if identifiant is None:
+        return nouvelle_conversation()
+    try:
+        conversation = historique.charger(int(identifiant))
+    except ValueError:
+        conversation = None
+    if conversation is None:
+        del st.query_params["conversation"]
+        return nouvelle_conversation()
+    return conversation
+
+
 # ------------------------------------------------------------------ état de la page
 if "conv" not in st.session_state:
-    st.session_state.conv = nouvelle_conversation()
+    st.session_state.conv = conversation_depuis_url()
 if "edition" not in st.session_state:
     st.session_state.edition = None          # {"origine": rang} pendant une modification
 if "interface_mode" not in st.session_state:
@@ -219,7 +351,12 @@ def annuler_edition():
 
 
 def charger_conversation(identifiant):
-    st.session_state.conv = historique.charger(identifiant)
+    conversation = historique.charger(identifiant)
+    if conversation is None:
+        st.session_state.flash = "Cette conversation n'existe plus."
+        return
+    st.session_state.conv = conversation
+    st.query_params["conversation"] = str(identifiant)
     st.session_state.edition = None
     st.session_state.defiler = "composer"
     st.session_state.interface_mode = "home"
@@ -255,20 +392,23 @@ def afficher_rapport(r, cle):
         if p.get("partie"):
             st.markdown(f"**Partie concernée :** {p['partie']}")
         if p.get("extrait"):
-            st.code(p["extrait"], language=r["code_langage"] or None)
+            afficher_bloc_code(
+                p["extrait"], f"finding-{cle}-{i}-excerpt", r["code_langage"] or None)
         if p.get("solution"):
             st.markdown(f"**Comment le corriger :** {p['solution']}")
         if p.get("correction"):
             st.markdown("**Exemple de code corrigé :**")
-            st.code(p["correction"], language=r["code_langage"] or None)
+            afficher_bloc_code(
+                p["correction"], f"finding-{cle}-{i}-fix", r["code_langage"] or None)
 
     if r.get("optimisations"):
         st.markdown("#### Optimisations possibles")
-        for o in r["optimisations"]:
+        for i, o in enumerate(r["optimisations"], start=1):
             ligne = f" (ligne {o['ligne']})" if o.get("ligne") else ""
             st.markdown(f"- {o['description']}{ligne}")
             if o.get("suggestion"):
-                st.code(o["suggestion"], language=r["code_langage"] or None)
+                afficher_bloc_code(
+                    o["suggestion"], f"optimization-{cle}-{i}", r["code_langage"] or None)
 
     st.caption("Les tests du projet n'ont pas été exécutés.")
 
@@ -279,19 +419,15 @@ def afficher_bouton_copier(code, cle):
         contenu = contenu.replace(caractere, echappement)
     html_bouton = f"""
     <div class="copy-control">
-    <button id="copier-{cle}" type="button" aria-label="Copier le code">
+    <button id="copier-{cle}" type="button" aria-label="Copier le code" title="Copier le code">
       <svg viewBox="0 0 24 24" aria-hidden="true">
         <rect x="8" y="8" width="12" height="12" rx="2"></rect>
         <path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"></path>
-      </svg><span>Copier</span>
+      </svg>
     </button>
     </div>
     <style>
-      .copy-control button{{height:2.25rem;width:100%;display:flex;align-items:center;justify-content:center;gap:8px;
-        color:#64748B;background:#fff;border:1px solid #E2E8F0;border-radius:9px;cursor:pointer}}
-      .copy-control button:hover{{color:#147D75;background:#EFF7F6;border-color:#B8D7D3}}
-      .copy-control svg{{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;
-        stroke-linecap:round;stroke-linejoin:round}}
+      .copy-control button{{cursor:pointer}}
     </style>
     <script>
       (() => {{
@@ -310,17 +446,39 @@ def afficher_bouton_copier(code, cle):
           const copied = document.execCommand("copy");
           field.remove();
           if (!copied) {{
-            button.querySelector("span").textContent = "Copie impossible";
+            button.setAttribute("aria-label", "Copie impossible");
+            button.title = "Copie impossible";
             return;
           }}
         }}
-        button.querySelector("span").textContent = "Copié";
-        setTimeout(() => button.querySelector("span").textContent = "Copier", 1600);
+        button.setAttribute("aria-label", "Code copié");
+        button.title = "Code copié";
+        setTimeout(() => {{
+          button.setAttribute("aria-label", "Copier le code");
+          button.title = "Copier le code";
+        }}, 1600);
       }});
       }})();
     </script>
     """
     st.html(html_bouton, unsafe_allow_javascript=True)
+
+
+def afficher_bloc_code(code, cle, langage=None, rang_a_modifier=None):
+    with st.container(key=f"code-block-{cle}"):
+        st.code(code, language=langage)
+        with st.container(key=f"code-actions-{cle}"):
+            colonnes = st.columns([1, 1] if rang_a_modifier is not None else [1])
+            with colonnes[0]:
+                afficher_bouton_copier(code, cle)
+            if rang_a_modifier is not None:
+                with colonnes[1]:
+                    st.button(
+                        "Modifier le code", key=f"code-edit-{cle}",
+                        icon=":material/edit:", type="secondary", width="content",
+                        help="Modifier ce message puis relancer l'analyse",
+                        on_click=demarrer_edition, args=(rang_a_modifier,),
+                    )
 
 
 def afficher_revue_pull_request(revue):
@@ -338,7 +496,9 @@ def afficher_revue_pull_request(revue):
     fichiers = revue.get("fichiers", [])
     analyses = [f for f in fichiers if f.get("rapport")]
     constats = sum(len(f["rapport"]["problemes"]) for f in analyses)
-    if not fichiers:
+    if revue.get("erreur"):
+        st.warning(revue["erreur"])
+    elif not fichiers:
         st.info("Cette Pull Request ne contient aucun fichier modifié.")
     elif not analyses:
         st.info("Les changements et leurs différences sont affichés ci-dessous.")
@@ -355,7 +515,7 @@ def afficher_revue_pull_request(revue):
             st.caption(f"{fichier.get('statut', 'modifié')} · {fichier.get('langage') or 'fichier non pris en charge'}")
             if fichier.get("diff"):
                 st.markdown("**Diff de la Pull Request**")
-                st.code(fichier["diff"], language="diff")
+                afficher_bloc_code(fichier["diff"], f"pr-diff-{index}", "diff")
             else:
                 st.caption("Aucune différence textuelle disponible pour ce fichier.")
             if fichier.get("rapport"):
@@ -381,7 +541,7 @@ def afficher_formulaire_pull_request():
     with st.container(key="pr-form", border=True):
         st.markdown("### Analyser une Pull Request GitHub")
         st.markdown("Collez son URL complète ou indiquez `proprietaire/depot#numero`.")
-        st.caption("Le dépôt doit être accessible avec le jeton GitHub configuré pour l'application.")
+        st.caption("Les dépôts publics sont accessibles sans jeton; un jeton est nécessaire pour les dépôts privés.")
         with st.form("github-pr-form", clear_on_submit=False):
             reference = st.text_input(
                 "URL ou référence de la Pull Request",
@@ -411,6 +571,7 @@ def afficher_formulaire_pull_request():
         conversation["github"] = {"pr_review": revue}
         conversation["id"] = historique.enregistrer(conversation)
         st.session_state.conv = conversation
+        st.query_params["conversation"] = str(conversation["id"])
         st.session_state.interface_mode = "home"
         st.session_state.pr_error = None
         st.rerun()
@@ -444,21 +605,30 @@ def afficher_echange(echange, rang, echanges):
                     entete_code = (f"{echange['nom_fichier']} · {echange['langage'] or 'Code'}"
                                    f" · {echange['nb_lignes']} lignes")
                     with st.expander(entete_code, expanded=False):
-                        st.code(echange["code"], language=echange["code_langage"] or None)
-                    with st.container(key=f"message-actions-user-{rang}"):
-                        copier, modifier = st.columns(2, gap="small")
-                        with copier:
-                            afficher_bouton_copier(echange["code"], rang)
-                        with modifier:
-                            st.button("Modifier", key=f"edit_{rang}", icon=":material/edit:",
-                                      type="secondary", width="stretch",
-                                      on_click=demarrer_edition, args=(rang,),
-                                      help="Modifier ce message puis relancer l'analyse")
+                        afficher_bloc_code(
+                            echange["code"], f"source-{rang}", echange["code_langage"] or None,
+                            rang_a_modifier=rang,
+                        )
     assistant_col, droite_vide = st.columns([3, 1], gap="small")
     with assistant_col:
         with st.chat_message("assistant"):
             if echange.get("erreur"):
                 st.error(echange["erreur"])
+                if echange.get("langage_a_choisir"):
+                    choix = st.selectbox(
+                        "Sélectionnez le langage à analyser",
+                        options=list(LANGAGES),
+                        format_func=lambda code: LANGAGES[code].nom,
+                        key=f"language-choice-{rang}",
+                    )
+                    if st.button(
+                        "Analyser avec ce langage", key=f"analyser-langage-{rang}",
+                        type="primary", icon=":material/arrow_upward:",
+                    ):
+                        traiter_envoi(
+                            echange["code"], echange["nom_fichier"],
+                            origine=rang, langage=choix,
+                        )
             else:
                 afficher_rapport(dict(echange["rapport"], code_source=echange["code"]), rang)
                 base = os.path.splitext(echange["nom_fichier"])[0]
@@ -478,9 +648,10 @@ def ajouter_echange(echange):
             langage=echange.get("code_langage", ""),
         )
     conv["id"] = historique.enregistrer(conv)
+    st.query_params["conversation"] = str(conv["id"])
 
 
-def traiter_envoi(code, nom_importe, origine=None):
+def traiter_envoi(code, nom_importe, origine=None, langage=None):
     """Affiche la requête, puis l'indicateur d'analyse à l'endroit où arrivera la réponse."""
     conv = st.session_state.conv
     echanges = conv["echanges"]
@@ -502,7 +673,7 @@ def traiter_envoi(code, nom_importe, origine=None):
             libelle = "La version modifiée" if origine is not None else "Votre code"
             with st.status("Préparation de l'analyse...", expanded=True) as statut:
                 try:
-                    rapport = analyser(code, nom_fichier=nom_importe or None,
+                    rapport = analyser(code, nom_fichier=nom_importe or None, langage=langage,
                                        etape=lambda m: statut.update(
                                            label=ETIQUETTES_ANALYSE.get(m, m)))
                     echange = {"date": rapport["date"], "code": code, "nom_fichier": rapport["nom_fichier"],
@@ -510,6 +681,7 @@ def traiter_envoi(code, nom_importe, origine=None):
                                "nb_lignes": rapport["nb_lignes"], "rapport": rapport, "erreur": None}
                 except ErreurAnalyse as erreur:
                     echange = _echange_erreur(code, nb_lignes, str(erreur), nom_importe or "code")
+                    echange["langage_a_choisir"] = isinstance(erreur, LangageNonReconnu)
                 except Exception as erreur:   # erreur inattendue : message simple
                     echange = _echange_erreur(
                         code, nb_lignes, f"Une erreur inattendue est survenue : {erreur}", nom_importe or "code")
@@ -529,8 +701,9 @@ def traiter_envoi(code, nom_importe, origine=None):
         })
         echanges[origine] = echange
         conv["id"] = historique.enregistrer(conv)
+        st.query_params["conversation"] = str(conv["id"])
     st.session_state.flash = "Analyse terminée."
-    st.session_state.defiler = "composer"
+    st.session_state.defiler = "resultat" if echange.get("langage_a_choisir") else "composer"
     st.rerun()   # la réponse s'affiche à sa place, avec les échanges précédents
 
 
@@ -649,6 +822,7 @@ def afficher_ligne_historique(conversation, actif):
                         if st.session_state.conv.get("id") == identifiant:
                             st.session_state.conv = nouvelle_conversation()
                             st.session_state.edition = None
+                            st.query_params.pop("conversation", None)
                         st.session_state.flash = "Conversation supprimée."
                         st.rerun()
                     if st.button("Annuler", key=f"history-cancel-delete-{identifiant}",
@@ -718,13 +892,24 @@ if st.session_state.get("flash"):
 # ------------------------------------------------------------------ barre latérale : historique
 conv = st.session_state.conv
 with st.sidebar:
-    st.markdown(
-        f'<div class="logo-agent">{LOGO_SVG}<div><strong>CodeLens AI</strong>'
-        '<small>Intelligent Code Review</small></div></div>',
-        unsafe_allow_html=True,
-    )
+    logo_col, theme_col = st.columns([1, 0.18], vertical_alignment="center")
+    with logo_col:
+        st.markdown(
+            f'<div class="logo-agent">{LOGO_SVG}<div><strong>CodeLens AI</strong>'
+            '<small>Intelligent Code Review</small></div></div>',
+            unsafe_allow_html=True,
+        )
+    theme_label = "Mode clair" if st.session_state.theme == "dark" else "Mode sombre"
+    theme_icon = ":material/light_mode:" if st.session_state.theme == "dark" else ":material/dark_mode:"
+    with theme_col:
+        if st.button("", key="theme-toggle", icon=theme_icon, help=theme_label, type="tertiary",
+                     width="content"):
+            st.session_state.theme = "light" if st.session_state.theme == "dark" else "dark"
+            st.query_params["theme"] = st.session_state.theme
+            st.rerun()
     if st.button("Nouvelle conversation", type="primary", width="stretch", icon=":material/add:"):
         st.session_state.conv = nouvelle_conversation()
+        st.query_params.pop("conversation", None)
         st.session_state.edition = None
         st.session_state.defiler = "composer"
         st.session_state.interface_mode = "home"
@@ -739,14 +924,15 @@ with st.sidebar:
         st.rerun()
     conversations = historique.lister()
     groupes = historique.grouper_conversations(conversations)
-    if not conversations:
-        st.caption("Aucune conversation pour le moment.")
-    for nom_groupe, elements in groupes:
-        if not elements:
-            continue
-        st.markdown(f'<div class="sidebar-section">{nom_groupe}</div>', unsafe_allow_html=True)
-        for conversation in elements:
-            afficher_ligne_historique(conversation, conversation["id"] == conv.get("id"))
+    with st.container(key="history-list"):
+        if not conversations:
+            st.caption("Aucune conversation pour le moment.")
+        for nom_groupe, elements in groupes:
+            if not elements:
+                continue
+            st.markdown(f'<div class="sidebar-section">{nom_groupe}</div>', unsafe_allow_html=True)
+            for conversation in elements:
+                afficher_ligne_historique(conversation, conversation["id"] == conv.get("id"))
 
 # ------------------------------------------------------------------ contenu de la conversation
 echanges = conv["echanges"]

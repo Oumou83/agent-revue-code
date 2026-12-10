@@ -23,7 +23,8 @@ LANGAGES = {
         "#",
         ((r"^\s*def \w+\(.*\)\s*(->.*)?:\s*$", 4), (r"^\s*def \w+\s*\(", 4), (r"^\s*(from \w[\w.]* )?import \w", 2),
          (r"^\s*class \w+(\(.*\))?:\s*$", 4), (r"\bself\.", 2), (r"\bprint\(", 1),
-         (r"^\s*(if|for|while|elif|else|try|except)\b.*:\s*$", 2), (r"\bNone\b|\bTrue\b|\bFalse\b", 1)),
+         (r"^\s*(if|for|while|elif|else|try|except)\b.*:\s*$", 2), (r"\bNone\b|\bTrue\b|\bFalse\b", 1),
+         (r"\bprint\s*\(", 2)),
     ),
     "javascript": Langage(
         "javascript", "JavaScript", (".js", ".mjs", ".cjs"), "extrait_javascript.js",
@@ -89,8 +90,10 @@ def detecter_langage(code, nom_fichier=None):
     if scores["cpp"] >= 5 and scores["cpp"] >= scores["c"] - 3:
         scores["c"] = 0
 
-    meilleur = max(scores, key=scores.get)
-    return meilleur if scores[meilleur] >= 4 else None
+    classement = sorted(scores.items(), key=lambda element: element[1], reverse=True)
+    meilleur, score = classement[0]
+    score_suivant = classement[1][1]
+    return meilleur if score >= 2 and score > score_suivant else None
 
 
 def deduire_nom(code_langage, code):

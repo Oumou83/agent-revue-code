@@ -13,6 +13,8 @@ from agent.langages import deduire_nom, detecter_langage
 def test_detection_langage_depuis_indice():
     assert detecter_langage("const nombre = 1;\nconsole.log(nombre);", "snippet.txt") == "javascript"
     assert detecter_langage("def addition(a, b):\n    return a + b", None) == "python"
+    assert detecter_langage("print('ok')") == "python"
+    assert detecter_langage("value = 1") is None
     assert deduire_nom("python", "def test_detection_langage_depuis_indice():\n    pass") == (
         "test_detection_langage_depuis_indice.py")
     assert deduire_nom("python", "print('ok')") == "extrait_python.py"
@@ -23,6 +25,110 @@ def test_reference_pull_request_accepte_url_et_forme_courte():
         "Oumou83/agent-revue-code", 42)
     assert analyser_reference_pr("Oumou83/agent-revue-code#7") == (
         "Oumou83/agent-revue-code", 7)
+
+
+def test_reference_pull_request_refuse_les_hotes_non_github():
+    for reference in (
+        "http://github.com/org/repo/pull/12",
+        "https://github.com.evil.example/org/repo/pull/12",
+        "https://evil.example/github.com/org/repo/pull/12",
+    ):
+        try:
+            analyser_reference_pr(reference)
+        except ValueError:
+            continue
+        raise AssertionError(f"URL GitHub non valide acceptée : {reference}")
+
+
+def test_entetes_github_autorisent_les_repertoires_publics_sans_jeton(monkeypatch):
+    from agent import github_client
+
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    assert "Authorization" not in github_client._entetes()
+
+    monkeypatch.setenv("GH_TOKEN", "test-token")
+    assert github_client._entetes()["Authorization"] == "Bearer test-token"
+
+
+def test_recuperation_contenu_pr_limite_la_taille_et_n_envoie_pas_de_jeton(monkeypatch):
+    from agent import github_client
+
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    appels = []
+
+    class Reponse:
+        encoding = "utf-8"
+        fermee = False
+
+        def raise_for_status(self):
+            return None
+
+        def iter_content(self, chunk_size):
+            assert chunk_size == 64 * 1024
+            yield b"print('ok')"
+
+        def close(self):
+            self.fermee = True
+
+    reponse = Reponse()
+
+    def get(url, headers, timeout, stream):
+        appels.append((url, headers, timeout, stream))
+        return reponse
+
+    monkeypatch.setattr(github_client.requests, "get", get)
+    assert github_client.recuperer_contenu_fichier(
+        "https://raw.githubusercontent.com/org/repo/main/exemple.py") == "print('ok')"
+    assert appels[0][3] is True
+    assert "Authorization" not in appels[0][1]
+    assert reponse.fermee is True
+
+
+def test_recuperation_contenu_pr_refuse_hote_externe_et_fichier_trop_volumineux(monkeypatch):
+    from agent import github_client
+
+    appels = []
+    monkeypatch.setattr(github_client.requests, "get", lambda *args, **kwargs: appels.append(args))
+    try:
+        github_client.recuperer_contenu_fichier("https://example.invalid/code.py")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Une URL de fichier non GitHub a été acceptée.")
+    assert appels == []
+
+    class Reponse:
+        encoding = "utf-8"
+        fermee = False
+
+        def raise_for_status(self):
+            return None
+
+        def iter_content(self, chunk_size):
+            yield b"123"
+
+        def close(self):
+            self.fermee = True
+
+    reponse = Reponse()
+    monkeypatch.setattr(github_client, "TAILLE_MAX_FICHIER", 2)
+    monkeypatch.setattr(github_client.requests, "get", lambda *args, **kwargs: reponse)
+    try:
+        github_client.recuperer_contenu_fichier(
+            "https://raw.githubusercontent.com/org/repo/main/exemple.py")
+    except ValueError as erreur:
+        assert "limite de lecture" in str(erreur)
+    else:
+        raise AssertionError("Un fichier dépassant la limite a été lu.")
+    assert reponse.fermee is True
+
+
+def test_client_github_ne_dispose_d_aucune_operation_de_publication():
+    from agent import github_client
+
+    assert not hasattr(github_client, "publier_commentaire")
 
 
 def test_recuperation_des_fichiers_pr_par_pages(monkeypatch):
@@ -47,8 +153,57 @@ def test_recuperation_des_fichiers_pr_par_pages(monkeypatch):
 
     monkeypatch.setattr(github_client, "_entetes", lambda: {})
     monkeypatch.setattr(github_client.requests, "get", get_fichiers)
+    monkeypatch.setattr(github_client, "MAX_FICHIERS_PR", 200)
     fichiers = github_client.recuperer_fichiers_modifies("org/repo", 12)
     assert len(fichiers) == 101
+    assert pages == [1, 2]
+
+
+def test_analyse_pr_trop_volumineuse_s_arrete_avant_de_charger_les_fichiers(monkeypatch):
+    from agent import github_review
+
+    monkeypatch.setattr(github_review.github_client, "analyser_reference_pr",
+                        lambda reference: ("org/repo", 12))
+    monkeypatch.setattr(github_review.github_client, "recuperer_pull_request", lambda depot, numero: {
+        "title": "Mise à jour massive", "changed_files": 12169,
+        "user": {"login": "dev"}, "base": {"ref": "main"}, "head": {"ref": "feature"},
+    })
+
+    def chargement_interdit(depot, numero):
+        raise AssertionError("Les fichiers d'une PR hors limite ne doivent pas être récupérés.")
+
+    monkeypatch.setattr(
+        github_review.github_client, "recuperer_fichiers_modifies", chargement_interdit)
+    revue = github_review.analyser_pull_request("org/repo#12")
+    assert revue["fichiers"] == []
+    assert revue["fichiers_modifies"] == 12169
+    assert "limite d'analyse locale" in revue["erreur"]
+
+
+def test_recuperation_fichiers_pr_interrompt_la_pagination_a_la_limite(monkeypatch):
+    from agent import github_client
+
+    pages = []
+
+    class Reponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return [{"filename": f"fichier-{len(pages)}-{i}.py"} for i in range(100)]
+
+    def get_fichiers(url, headers, params, timeout):
+        pages.append(params["page"])
+        return Reponse()
+
+    monkeypatch.setattr(github_client, "_entetes", lambda: {})
+    monkeypatch.setattr(github_client.requests, "get", get_fichiers)
+    try:
+        github_client.recuperer_fichiers_modifies("org/repo", 12)
+    except ValueError as erreur:
+        assert "dépasse la limite" in str(erreur)
+    else:
+        raise AssertionError("La pagination a continué au-delà de la limite.")
     assert pages == [1, 2]
 
 
@@ -100,6 +255,56 @@ def test_pipeline_signale_une_erreur_de_syntaxe_python(monkeypatch):
     rapport = pipeline.analyser("def cassée(:\n    pass", nom_fichier="exemple.py", langage="python")
     assert rapport["problemes"][0]["titre"] == "Erreur de syntaxe"
     assert rapport["analyse_complete"] is True
+
+
+def test_pipeline_demande_un_langage_pour_un_extrait_ambiguous():
+    from agent.pipeline import LangageNonReconnu, analyser
+
+    try:
+        analyser("value = 1", nom_fichier="snippet.txt")
+    except LangageNonReconnu as erreur:
+        assert "Sélectionnez-le manuellement" in str(erreur)
+    else:
+        raise AssertionError("A language-ambiguous snippet must request a manual selection.")
+
+
+def test_modele_existant_est_compatible_avec_scikit_learn_sans_avertissement(monkeypatch):
+    import warnings
+
+    import sklearn
+    from sklearn.exceptions import InconsistentVersionWarning
+
+    from agent import detecteur
+
+    monkeypatch.setattr(detecteur, "_cache", {})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", InconsistentVersionWarning)
+        paquet = detecteur.charger_modele()
+    assert paquet["sklearn"] == sklearn.__version__
+
+
+def test_detecteur_refuse_un_modele_serialize_avec_une_autre_version(monkeypatch):
+    from agent import detecteur
+
+    monkeypatch.setattr(detecteur, "_cache", {})
+    monkeypatch.setattr(detecteur.sklearn, "__version__", "1.10.0")
+    monkeypatch.setattr(
+        detecteur.joblib, "load", lambda chemin: {"pipeline": object(), "sklearn": "1.9.1"})
+    try:
+        detecteur.charger_modele()
+    except RuntimeError as erreur:
+        assert "sérialisé avec scikit-learn 1.9.1" in str(erreur)
+    else:
+        raise AssertionError("Un modèle scikit-learn incompatible a été accepté.")
+
+
+def test_pipeline_utilise_le_langage_fourni_manuellement(monkeypatch):
+    from agent import pipeline
+
+    monkeypatch.setattr(pipeline, "analyser_blocs", lambda blocs, langage: [])
+    monkeypatch.setattr(pipeline, "verifier_syntaxe", lambda langage, nom, code: None)
+    rapport = pipeline.analyser("value = 1", nom_fichier="snippet.txt", langage="python")
+    assert rapport["code_langage"] == "python"
 
 
 def test_pipeline_produit_un_rapport_local_sans_generateur(monkeypatch):

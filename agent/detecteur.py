@@ -7,6 +7,7 @@ import os
 import re
 
 import joblib
+import sklearn
 
 from agent.categories import CATEGORIES, preparer_texte
 from agent.contrats import Constat
@@ -20,7 +21,17 @@ _cache = {}
 def charger_modele():
     """Charge le modèle une seule fois (puis le garde en mémoire)."""
     if "modele" not in _cache:
-        _cache["modele"] = joblib.load(CHEMIN_MODELE) if os.path.exists(CHEMIN_MODELE) else None
+        paquet = joblib.load(CHEMIN_MODELE) if os.path.exists(CHEMIN_MODELE) else None
+        if paquet is not None:
+            version_modele = paquet.get("sklearn") if isinstance(paquet, dict) else None
+            if version_modele != sklearn.__version__:
+                version_affichee = version_modele or "inconnue"
+                raise RuntimeError(
+                    f"Le modèle a été sérialisé avec scikit-learn {version_affichee}, "
+                    f"mais l'environnement utilise {sklearn.__version__}. "
+                    "Installez les dépendances épinglées avec "
+                    "'python -m pip install -r requirements.txt'.")
+        _cache["modele"] = paquet
     return _cache["modele"]
 
 

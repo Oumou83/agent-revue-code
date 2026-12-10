@@ -23,9 +23,12 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
-python entrainement/entrainer_modele.py
 streamlit run app.py
 ```
+
+L'installation utilise le classifieur fourni et ne télécharge aucun dataset. N'exécutez pas
+`entrainement/entrainer_modele.py` pour l'instant : sa source de données n'est pas validée comme
+vérité terrain de vulnérabilité et le script n'est pas encore reproductible.
 
 ## Jeton GitHub (facultatif)
 Dans `.streamlit/secrets.toml` :
@@ -39,8 +42,10 @@ Le jeton est nécessaire pour accéder aux dépôts privés. Ne commitez jamais 
 
 ## Pull Requests
 Dans l'application, choisissez **Analyser une Pull Request GitHub** et fournissez son URL ou une référence
-`owner/repo#numero`. Le dépôt doit être accessible au moyen de `GITHUB_TOKEN` ou `GH_TOKEN` ; l'interface
-affiche les informations de la PR, les diffs et les analyses, sans publier de commentaire.
+`owner/repo#numero`. Les dépôts publics sont accessibles sans jeton; un jeton `GITHUB_TOKEN` ou `GH_TOKEN`
+est nécessaire pour les dépôts privés. L'interface affiche les informations de la PR, les diffs et les analyses,
+sans publier de commentaire. Pour protéger les ressources locales, l'analyse est limitée à 100 fichiers par PR;
+les PR plus volumineuses sont signalées sans télécharger leur contenu.
 
 Le workflow `.github/workflows/review.yml` analyse les PR avec le même pipeline local. Il dispose uniquement
 de permissions de lecture et affiche le résultat dans les logs GitHub Actions ; aucun commentaire,

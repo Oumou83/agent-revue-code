@@ -21,6 +21,10 @@ class ErreurAnalyse(Exception):
     """Erreur affichable telle quelle au développeur."""
 
 
+class LangageNonReconnu(ErreurAnalyse):
+    """Le texte ne permet pas d'identifier un langage sans choix utilisateur."""
+
+
 def analyser(code, nom_fichier=None, langage=None, etape=lambda message: None) -> Rapport:
     """Analyse un fichier localement et retourne son rapport structuré.
     - etape : fonction appelée avec le nom de chaque étape (pour l'affichage de la progression)"""
@@ -35,9 +39,9 @@ def analyser(code, nom_fichier=None, langage=None, etape=lambda message: None) -
                             "par analyse. Découpez-le en plusieurs fichiers.")
     langage = langage or detecter_langage(code, nom_fichier)
     if langage not in LANGAGES:
-        raise ErreurAnalyse("Le langage du code n'a pas pu être identifié avec suffisamment de certitude. "
-                            "Veuillez préciser le fichier avec une extension prise en charge "
-                            "(.py, .java, .js, .php, .c ou .cpp).")
+        raise LangageNonReconnu(
+            "Le langage ne peut pas être déterminé avec certitude. Sélectionnez-le manuellement "
+            "pour lancer l'analyse.")
     nom_fichier = nom_fichier or deduire_nom(langage, code)
     blocs = decouper(code, langage)
 
