@@ -1,0 +1,12 @@
+{"langage": "python", "code": "import sqlite3\ndef chercher(c, nom):\n    return c.execute(\"SELECT * FROM clients WHERE nom = '\" + nom + \"'\").fetchall()", "categorie": "injection_sql"}
+{"langage": "python", "code": "import sqlite3\ndef chercher(c, nom):\n    return c.execute(\"SELECT * FROM clients WHERE nom = ?\", (nom,)).fetchall()", "categorie": "aucune"}
+{"langage": "python", "code": "import subprocess\ndef lister(d):\n    subprocess.call('ls ' + d, shell=True)", "categorie": "injection_commande"}
+{"langage": "python", "code": "import subprocess\ndef lister(d):\n    subprocess.run(['ls', d], check=True)", "categorie": "aucune"}
+{"langage": "python", "code": "def ouvrir(nom):\n    return open('/var/data/' + nom).read()", "categorie": "chemin_fichier"}
+{"langage": "python", "code": "import os\ndef ouvrir(nom):\n    nom = os.path.basename(nom)\n    return open(os.path.join('/var/data', nom)).read()", "categorie": "aucune"}
+{"langage": "javascript", "code": "app.get('/fichier', (req, res) => {\n  res.sendFile('/srv/data/' + req.query.nom);\n});", "categorie": "chemin_fichier"}
+{"langage": "javascript", "code": "const path = require('path');\napp.get('/fichier', (req, res) => {\n  res.sendFile(path.basename(req.query.nom), { root: '/srv/data' });\n});", "categorie": "aucune"}
+{"langage": "javascript", "code": "function token() {\n  return Math.random().toString(36).slice(2);\n}", "categorie": "cryptographie"}
+{"langage": "javascript", "code": "const crypto = require('crypto');\nfunction token() {\n  return crypto.randomBytes(32).toString('hex');\n}", "categorie": "aucune"}
+{"langage": "php", "code": "<?php\n$fichier = $_GET['page'];\ninclude($fichier);", "categorie": "chemin_fichier"}
+{"langage": "php", "code": "<?php\n$pages = ['accueil' => 'accueil.php'];\ninclude($pages[$_GET['page']] ?? 'accueil.php');", "categorie": "aucune"}

@@ -1,42 +1,38 @@
-# Agent de revue de code GitHub (Groupe 9)
- 
-Agent IA qui analyse automatiquement chaque pull request pour :
-- détecter les failles de sécurité ;
-- proposer des optimisations ;
-- vérifier les tests.
- 
-## Approche hybride : deux cerveaux
-1. **Cerveau n°1 – notre modèle entraîné** : un classifieur Scikit-learn (TF-IDF + Régression logistique ou Random Forest),
-   entraîné sur le dataset `CyberNative/Code_Vulnerability_Security_DPO` (exemples Python),
-   qui donne la probabilité qu'un fichier contienne une faille.
-2. **Cerveau n°2 – un LLM pré-entraîné via API** : Gemini, qui explique les problèmes,
-   propose des corrections, des optimisations et un avis sur les tests, en tenant compte du verdict du cerveau n°1.
- 
-## Fonctionnement
-1. Un développeur ouvre une pull request.
-2. GitHub Actions lance l'agent automatiquement et exécute les tests.
-3. Notre modèle analyse chaque fichier Python modifié.
-4. Gemini reçoit le code, les résultats des tests et le verdict du modèle.
-5. L'agent publie la revue complète en commentaire sur la pull request.
- 
-## Structure
-- `entrainement/entrainer_modele.py` : entraînement et évaluation du modèle de détection
-- `modele/` : modèle entraîné et résultats de l'évaluation
-- `agent/detecteur.py` : cerveau n°1 (notre modèle)
-- `agent/llm_reviewer.py` : cerveau n°2 (Gemini)
-- `agent/prompts.py` : consigne donnée à Gemini
-- `agent/github_client.py` : communication avec GitHub
-- `main.py` : programme principal
-- `.github/workflows/review.yml` : déclenchement automatique
- 
-## Installation
-1. Entraîner le modèle : `python entrainement/entrainer_modele.py`
-2. Ajouter la clé Gemini dans Settings → Secrets and variables → Actions, sous le nom `GEMINI_API_KEY`.
-3. Activer « Read and write permissions » dans Settings → Actions → General.
-4. Ouvrir une pull request : l'agent commente automatiquement.
- 
-## Technologies
-Python, Scikit-learn, Hugging Face Datasets, API GitHub, API Gemini, GitHub Actions, pytest.
- 
-## Auteurs
-Groupe 9 – Oumou COULIBALY et Rokia DIAKITE.
+# Agent de revue de code (Groupe 9) — version multilangage
+
+Agent IA qui analyse du code (Python, JavaScript, Java, PHP, C, C++) pour détecter les failles de
+sécurité, proposer des optimisations et vérifier les tests. Il produit **un rapport unique** avec,
+pour chaque problème : la ligne, la gravité (Faible, Moyen, Élevé, Critique), l'explication et une
+correction proposée. **Il ne modifie jamais le code.**
+
+## Deux façons de l'utiliser
+- **Interface web** (`app.py`) : coller du code ou importer un fichier, cliquer sur « Analyser ».
+- **GitHub** (`main.py` + `.github/workflows/review.yml`) : analyse automatique de chaque pull request.
+
+## Architecture
+- **Cerveau n°1** (local) : analyse statique par règles (`agent/regles.py`) + modèle entraîné
+  multilangage et multicatégorie (`agent/detecteur.py`, entraîné par `entrainement/entrainer_modele.py`).
+- **Cerveau n°2** (LLM via API, `agent/llm_reviewer.py`) : vérifie les constats, explique, propose les
+  corrections et traite les cas complexes.
+- **Fusion** (`agent/fusion.py`) : un seul rapport, sans doublon ni fausse alerte.
+- **Environnements isolés** (`conteneurs/`) : un conteneur Docker par langage pour vérifier la syntaxe
+  et exécuter les tests (sans réseau, mémoire et temps limités).
+- **Historique** (`agent/historique.py`, SQLite) et **export PDF** (`agent/rapport_pdf.py`).
+
+## Installation rapide
+1. `python -m pip install -r requirements.txt`
+2. `python entrainement/entrainer_modele.py` (après `pip install -r entrainement/requirements-entrainement.txt`)
+3. `python conteneurs/construire_images.py` (Docker Desktop doit être démarré)
+4. Créer `.streamlit/secrets.toml` contenant `GEMINI_API_KEY = "votre-cle"`
+5. `streamlit run app.py`
+
+## Conventions de tests
+| Langage | Fichier de test | Outil |
+|---|---|---|
+| Python | `test_xxx.py` | pytest |
+| JavaScript | `xxx.test.js` | node --test |
+| Java | `XxxTest.java` | JUnit 5 |
+| PHP | `XxxTest.php` | PHPUnit 11 |
+| C / C++ | `test_xxx.c` / `test_xxx.cpp` (inclut le code, affiche `[OK]` / `[ECHEC]`) | gcc / g++ |
+
+Des exemples complets sont fournis dans `exemples/`.
