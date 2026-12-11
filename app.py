@@ -16,6 +16,9 @@ import requests
 import streamlit as st
 
 from agent import historique
+from agent.fusion import (
+    bilan_final, categorie_libelle, preparer_rapport_affichage, redacter_secret,
+)
 from agent.langages import LANGAGES
 from agent.github_review import analyser_pull_request as examiner_pull_request
 from agent.pipeline import ErreurAnalyse, LangageNonReconnu, analyser
@@ -55,11 +58,12 @@ LOGO_SVG = """
 st.markdown("""
 <style>
 :root {--navy:#142D4E; --teal:#147D75; --canvas:#F4F7FA; --white:#FFFFFF;
-       --muted:#64748B; --border:#E2E8F0;}
+       --muted:#64748B; --border:#E2E8F0;
+       --evidence-mark:#FEF3C7; --evidence-mark-text:#78350F;}
 html, body, [class*="css"] {font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;}
 [data-testid="stAppViewContainer"] {background:var(--white);}
 [data-testid="stHeader"] {background:transparent;}
-.block-container {max-width:1080px; padding:2rem 2rem 1rem;}
+.block-container {max-width:1200px; padding:2rem 2rem 1rem;}
 [data-testid="stMainBlockContainer"] {padding-bottom:12rem !important;}
 [data-testid="stSidebar"] {background:var(--canvas); border-right:1px solid var(--border);}
 [data-testid="stSidebarUserContent"] {padding-top:1rem;}
@@ -70,7 +74,8 @@ html, body, [class*="css"] {font-family: Inter, ui-sans-serif, system-ui, -apple
 .logo-mark {width:54px; height:54px; flex:none;}
 .logo-agent strong {display:block; font-size:1.42rem; line-height:1.1; letter-spacing:-.025em;}
 .logo-agent small {display:block; margin-top:5px; color:var(--muted); font-size:.78rem; font-weight:450;}
-.sidebar-section {margin:.85rem 0 .35rem; color:var(--muted); font-size:.72rem;
+.sidebar-section {display:block; box-sizing:border-box; margin:0; padding:.55rem 0 .6rem;
+                  min-height:1.2rem; color:var(--muted); font-size:.72rem; line-height:1.3;
                   font-weight:700; letter-spacing:.08em; text-transform:uppercase;}
 .empty-state {max-width:780px; margin:8vh auto 0; text-align:center;}
 .empty-state h1 {color:var(--navy); font-size:2.55rem; letter-spacing:-.045em; font-weight:720;}
@@ -107,12 +112,17 @@ html, body, [class*="css"] {font-family: Inter, ui-sans-serif, system-ui, -apple
 [data-testid="stChatMessage"] [data-testid="stMarkdown"] {line-height:1.65;}
 [data-testid="stChatMessage"] [data-testid="stCode"] {border-radius:12px;}
 [data-testid="stChatMessage"] [data-testid="stChatMessageContent"] {border-radius:16px;}
+[class*="st-key-code-status-"] {border:0 !important; background:transparent !important; padding:0 !important;}
+[class*="st-key-finding-card-"] {
+    margin:1.5rem 0 1.75rem; padding:0 !important; border:0 !important;
+    border-radius:0 !important; background:transparent !important;
+}
 [class*="st-key-user-bubble"] [data-testid="stChatMessage"] {
     background:#F4F7FA; border:1px solid var(--border); border-radius:16px;
     padding:.55rem .75rem; margin-left:auto;
 }
 [class*="st-key-history-item"] {
-    box-sizing:border-box; margin:.16rem 0; padding:.16rem .22rem .08rem;
+    box-sizing:border-box; margin:.04rem 0; padding:.06rem .14rem .02rem;
     background:#fff; border:1px solid var(--border); border-radius:12px;
     transition:border-color .15s, box-shadow .15s;
 }
@@ -123,41 +133,72 @@ html, body, [class*="css"] {font-family: Inter, ui-sans-serif, system-ui, -apple
     gap:.08rem !important;
 }
 [class*="st-key-history-item"] [data-testid="stPopover"] > button {
-    min-width:2.2rem; width:2.2rem; height:2.2rem; border:0; color:var(--muted);
-    background:transparent; border-radius:9px; padding:0;
+    min-width:1.85rem; width:1.85rem; height:1.85rem; min-height:1.85rem;
+    border:0; color:var(--muted); background:transparent; border-radius:8px; padding:0;
 }
 [class*="st-key-history-item"] [data-testid="stHorizontalBlock"] {flex-wrap:nowrap !important;}
 [class*="st-key-history-item"] [data-testid="stColumn"]:first-child {
     flex:1 1 0% !important; width:0 !important; min-width:0 !important;}
 [class*="st-key-history-item"] [data-testid="stColumn"]:last-child {
-    flex:0 0 42px !important; width:42px !important; min-width:42px !important;}
+    flex:0 0 34px !important; width:34px !important; min-width:34px !important;}
 [class*="st-key-history-item"] [data-testid="stPopover"] button:hover {background:#E7EEF3; color:var(--teal);}
 [data-testid="stPopoverBody"] {width:176px !important; min-width:176px !important;
     padding:.35rem !important; border-radius:13px !important; box-shadow:0 8px 22px #142D4E18 !important;}
 [data-testid="stPopoverBody"] [data-testid="stButton"] {width:100%;}
-[data-testid="stPopoverBody"] [data-testid="stButton"] button {width:100%; min-height:2.1rem;
+[data-testid="stPopoverBody"] [data-testid="stButton"] button {width:100%; min-height:1.95rem;
     justify-content:flex-start; border:0; padding:.35rem .55rem; white-space:nowrap; font-size:.88rem;}
 [class*="st-key-history-item"] [data-testid="stButton"] button {justify-content:flex-start;
-    text-align:left; white-space:normal; overflow-wrap:anywhere; line-height:1.35;
-    height:auto; border:0; min-height:2.05rem; padding:.32rem .55rem;}
+    text-align:left; white-space:normal; overflow-wrap:anywhere; line-height:1.24;
+    height:auto; border:0; min-height:1.65rem; padding:.16rem .42rem;}
 [class*="st-key-history-item"] [data-testid="stButton"] button[kind="tertiary"] {
     color:var(--navy); background:transparent;}
 [class*="st-key-history-item"] [data-testid="stCaptionContainer"] p {
-    margin:-.2rem .55rem .08rem; color:var(--muted); font-size:.68rem; line-height:1.15;}
+    margin:-.12rem .42rem .04rem; color:var(--muted); font-size:.68rem; line-height:1.12;}
 .st-key-history-list {
-    max-height:min(54vh, 560px); overflow-y:auto; overflow-x:hidden;
+    max-height:min(48vh, 480px); overflow-y:auto; overflow-x:hidden;
+    gap:.14rem !important; overscroll-behavior:contain;
     padding-right:.18rem; scrollbar-width:thin; scrollbar-color:#AAB8C8 transparent;
 }
 .st-key-history-list::-webkit-scrollbar {width:6px;}
 .st-key-history-list::-webkit-scrollbar-thumb {background:#AAB8C8; border-radius:8px;}
+.sidebar-section:not(:first-child) {margin-top:.55rem;}
+.sidebar-section {margin-bottom:.28rem;}
 [class*="st-key-code-block-"] {position:relative;}
-[class*="st-key-code-block-"] button[aria-label="Copy to clipboard"] {display:none !important;}
 [class*="st-key-code-block-"] [data-testid="stCode"] pre {
-    padding-right:3rem !important; padding-bottom:2.5rem !important;
+    padding-right:3rem !important;
+}
+[class*="st-key-code-block-"] [data-testid="stCodeBlock"] {
+    position:relative;
+}
+[class*="st-key-code-block-"] [data-testid="stCodeBlock"] button[aria-label="Copy to clipboard"],
+[class*="st-key-code-block-"] [data-testid="stCode"] button[aria-label="Copy to clipboard"] {
+    position:absolute !important;
+    top:.45rem !important;
+    right:.45rem !important;
+    z-index:4;
+    width:2.15rem !important;
+    height:2.15rem !important;
+    min-height:2.15rem !important;
+    opacity:0;
+    transition:opacity .15s ease;
+}
+[class*="st-key-code-block-"]:hover [data-testid="stCodeBlock"] button[aria-label="Copy to clipboard"],
+[class*="st-key-code-block-"]:hover [data-testid="stCode"] button[aria-label="Copy to clipboard"],
+[class*="st-key-code-block-"]:focus-within [data-testid="stCodeBlock"] button[aria-label="Copy to clipboard"],
+[class*="st-key-code-block-"]:focus-within [data-testid="stCode"] button[aria-label="Copy to clipboard"] {
+    opacity:1;
 }
 [class*="st-key-code-actions-"] {
-    position:absolute !important; right:.55rem; bottom:.55rem; z-index:3;
+    position:absolute !important; top:.4rem; right:.45rem; bottom:auto; z-index:3;
     width:max-content; opacity:0; pointer-events:none; transition:opacity .15s ease;
+}
+[class*="st-key-code-actions-"][class*="-modify"] {
+    position:absolute !important; top:.45rem; right:2.75rem; bottom:auto; z-index:5;
+    width:2.15rem; opacity:0; pointer-events:none;
+}
+[class*="st-key-code-block-"]:hover [class*="st-key-code-actions-"][class*="-modify"],
+[class*="st-key-code-block-"]:focus-within [class*="st-key-code-actions-"][class*="-modify"] {
+    opacity:1; pointer-events:auto;
 }
 [class*="st-key-code-block-"]:hover [class*="st-key-code-actions-"],
 [class*="st-key-code-block-"]:focus-within [class*="st-key-code-actions-"] {
@@ -192,6 +233,12 @@ html, body, [class*="css"] {font-family: Inter, ui-sans-serif, system-ui, -apple
 [class*="st-key-code-actions-"] button:focus-visible {
     outline:2px solid var(--teal); outline-offset:2px;
 }
+.evidence-meta {display:flex; align-items:center; flex-wrap:wrap; gap:.35rem .75rem;
+    margin:.2rem 0 .55rem; color:var(--muted); font-size:.82rem;}
+.evidence-meta strong {color:var(--navy); font-weight:650;}
+.evidence-trigger {margin:.2rem 0 .45rem; color:var(--muted); font-size:.82rem;}
+.evidence-trigger mark {background:var(--evidence-mark); color:var(--evidence-mark-text);
+    border-radius:3px; padding:.08rem .22rem; font-family:ui-monospace, SFMono-Regular, Consolas, monospace;}
 .st-key-theme-toggle {display:flex; justify-content:flex-end; margin-top:.25rem;}
 .st-key-theme-toggle button {
     width:2.5rem; height:2.5rem; min-height:2.5rem; padding:0;
@@ -251,6 +298,7 @@ if st.session_state.theme == "dark":
         color-scheme: dark;
         --navy:#E2E8F0; --teal:#2DD4BF; --canvas:#111B2E; --white:#0B1220;
         --muted:#A7B4C7; --border:#29384E;
+        --evidence-mark:#604C20; --evidence-mark-text:#FEF3C7;
     }
     [data-testid="stApp"], [data-testid="stAppViewContainer"], [data-testid="stMain"],
     [data-testid="stBottom"], [data-testid="stBottomBlockContainer"] {
@@ -292,6 +340,7 @@ if st.session_state.theme == "dark":
     [class*="st-key-home-code-card"] [data-testid="stMarkdownContainer"] p,
     [class*="st-key-home-pr-card"] [data-testid="stMarkdownContainer"] p {color:#A7B4C7;}
     [data-testid="stCode"], pre, code {background:#101827 !important; color:#D7E0EC;}
+    .evidence-trigger {color:#A7B4C7;}
     .empty-state h1, .titre-conversation, .pr-header h2, .pr-file-title {color:#E2E8F0;}
     .empty-state p, .infos, .pr-meta, .composer-hint {color:#A7B4C7;}
     [data-testid="stAlert"] {background:#162235; color:#E2E8F0;}
@@ -301,13 +350,12 @@ if st.session_state.theme == "dark":
     </style>
     """, unsafe_allow_html=True)
 
-INTRODUCTIONS = {
-    "Corrections nécessaires": "J'ai analysé votre code : il contient des failles ou des erreurs "
-                               "à corriger avant de l'intégrer.",
-    "Améliorations recommandées": "J'ai analysé votre code : il semble fonctionnel, mais quelques "
-                                  "améliorations sont recommandées.",
-    "Prêt à être intégré": "J'ai analysé votre code : je n'ai relevé aucun problème bloquant.",
-}
+INTRODUCTION_AVEC_CONSTATS = (
+    "Voici le bilan détaillé du code soumis, les constats à examiner et les corrections recommandées."
+)
+INTRODUCTION_SANS_CONSTAT = (
+    "Voici le bilan détaillé du code soumis et les résultats des contrôles statiques effectués."
+)
 
 
 def nouvelle_conversation():
@@ -368,38 +416,187 @@ def racine_de(echanges, rang):
 
 
 # ------------------------------------------------------------------ affichage du rapport
-def afficher_rapport(r, cle):
-    """Le rapport se lit comme une réponse : introduction, puis chaque faille en rubriques."""
-    if r["verdict"] == "Prêt à être intégré":
-        st.markdown("Les contrôles locaux n'ont pas relevé de problème. Cette analyse statique ne prouve pas "
-                    "l'absence de défauts et ne remplace pas l'exécution des tests.")
-    else:
-        st.markdown(INTRODUCTIONS.get(r["verdict"], "J'ai analysé votre code."))
+def extraire_preuve_code(probleme, code_source=None):
+    """Retourne un extrait issu du code analysé et sa localisation sans exposer un secret."""
+    extrait = probleme.get("extrait")
+    extrait = extrait.strip() if isinstance(extrait, str) else ""
+    ligne = probleme.get("ligne")
+    if type(ligne) is not int or ligne < 1:
+        ligne = None
+
+    if probleme.get("categorie") == "secret_en_clair":
+        if code_source is not None and ligne and ligne <= len(code_source.splitlines()):
+            ligne_source = code_source.splitlines()[ligne - 1]
+            partie = probleme.get("partie_problematique")
+            masque = redacter_secret(ligne_source)
+            if partie and partie in ligne_source and "[valeur masquée]" in masque:
+                return masque, ligne, ligne, "[valeur masquée]"
+            return None, None, None, None
+        if "[valeur masquée]" not in extrait:
+            return None, None, None, None
+        fin = ligne + extrait.count("\n") if ligne else None
+        return extrait, ligne, fin, "[valeur masquée]"
+
+    if code_source is None:
+        if not extrait:
+            return None, None, None, None
+        fin = ligne + extrait.count("\n") if ligne else None
+        partie = probleme.get("partie_problematique")
+        return extrait, ligne, fin, partie if partie in extrait else None
+
+    lignes = code_source.splitlines()
+    if ligne and ligne <= len(lignes):
+        ligne_source = lignes[ligne - 1]
+        if not extrait:
+            partie = probleme.get("partie_problematique")
+            return ligne_source, ligne, ligne, partie if partie in ligne_source else None
+        if extrait in ligne_source:
+            partie = probleme.get("partie_problematique")
+            return ligne_source, ligne, ligne, partie if partie in ligne_source else None
+
+    if extrait:
+        debut = code_source.find(extrait)
+        if debut >= 0 and code_source.find(extrait, debut + 1) < 0:
+            ligne_debut = code_source.count("\n", 0, debut) + 1
+            ligne_fin = ligne_debut + extrait.count("\n")
+            if "\n" in extrait:
+                partie = probleme.get("partie_problematique")
+                return extrait, ligne_debut, ligne_fin, partie if partie in extrait else None
+            partie = probleme.get("partie_problematique")
+            ligne_source = lignes[ligne_debut - 1]
+            return ligne_source, ligne_debut, ligne_debut, partie if partie in ligne_source else None
+
+    return None, None, None, None
+
+
+def afficher_code_preuve(code, portion_surlignee, langage=None):
+    """Affiche la preuve source avec le contrôle Copier natif de Streamlit."""
+    st.code(code, language=langage)
+    if portion_surlignee:
+        st.markdown(
+            "<div class='evidence-trigger'>Élément déclencheur : "
+            f"<mark>{html.escape(portion_surlignee)}</mark></div>",
+            unsafe_allow_html=True,
+        )
+
+
+def afficher_rapport(r, cle, rang_a_modifier=None):
+    """Présente chaque constat avec une preuve reliée au code source."""
+    r = preparer_rapport_affichage(r, r.get("code_source"))
+    introduction = INTRODUCTION_AVEC_CONSTATS if r["problemes"] else INTRODUCTION_SANS_CONSTAT
+    st.markdown(introduction)
+    with st.container(key=f"code-status-{cle}"):
+        st.markdown("#### État du code")
+        if not r.get("analyse_complete", True):
+            st.warning("Cette analyse est partielle; les résultats ne couvrent pas nécessairement tout le code.")
+        st.markdown(r.get("resume") or "Aucun résumé fiable n'est disponible pour cette analyse.")
+        if r.get("points_positifs"):
+            st.markdown("**Points positifs observés**")
+            for point in r["points_positifs"]:
+                st.markdown(f"- {point}")
+        if r.get("structure"):
+            st.markdown("**Lecture structurelle du source**")
+            st.write(r["structure"])
+        for index, note in enumerate(r.get("notes_validation", []), start=1):
+            st.info(note["message"])
+            if note.get("correction"):
+                st.markdown("**Exemple pour compléter la validation :**")
+                afficher_bloc_code(
+                    note["correction"], f"validation-note-{cle}-{index}", "bash")
+            if note.get("correction_note"):
+                st.caption(note["correction_note"])
+        if not r.get("problemes"):
+            st.caption(
+                "L'absence de constat ne prouve pas l'absence de défauts; le rapport décrit uniquement "
+                "les contrôles statiques exécutés."
+            )
 
     for i, p in enumerate(r["problemes"], start=1):
-        couleur = GRAVITE_COULEUR.get(p["gravite"], "#667085")
-        st.markdown(f"#### {i}. {p['titre']}")
-        niveau = f"<span class='badge' style='background:{couleur}'>{p['gravite']}</span>"
-        if p.get("ligne"):
-            niveau += f"<span class='infos'>Ligne {p['ligne']}</span>"
-        st.markdown(niveau, unsafe_allow_html=True)
-        if p.get("probleme"):
-            st.markdown(f"**Le problème :** {p['probleme']}")
-        if p.get("cause"):
-            st.markdown(f"**Pourquoi cela arrive :** {p['cause']}")
-        if p.get("risque"):
-            st.markdown(f"**Risque :** {p['risque']}")
-        if p.get("partie"):
-            st.markdown(f"**Partie concernée :** {p['partie']}")
-        if p.get("extrait"):
-            afficher_bloc_code(
-                p["extrait"], f"finding-{cle}-{i}-excerpt", r["code_langage"] or None)
-        if p.get("solution"):
-            st.markdown(f"**Comment le corriger :** {p['solution']}")
-        if p.get("correction"):
-            st.markdown("**Exemple de code corrigé :**")
-            afficher_bloc_code(
-                p["correction"], f"finding-{cle}-{i}-fix", r["code_langage"] or None)
+        with st.container(key=f"finding-card-{cle}-{i}"):
+            couleur = GRAVITE_COULEUR.get(p["gravite"], "#667085")
+            st.markdown(f"#### {i}. {p['titre']}")
+            st.markdown(
+                f"<span class='badge' style='background:{couleur}'>{p['gravite']}</span>",
+                unsafe_allow_html=True,
+            )
+
+            code_preuve, debut, fin, portion = extraire_preuve_code(
+                p, r.get("code_source"))
+            fichier = r.get("nom_fichier") or "Fichier source non précisé"
+            if debut and fin and fin != debut:
+                position = f"Lignes {debut}–{fin}"
+            elif debut:
+                position = f"Ligne {debut}"
+            else:
+                position = "Ligne exacte non déterminée"
+            meta = (
+                f"<div class='evidence-meta'><strong>Catégorie</strong>"
+                f"<span>{html.escape(categorie_libelle(p.get('categorie')))}</span>"
+                f"<strong>Fichier</strong><span>{html.escape(fichier)}</span>"
+                f"<strong>Position</strong><span>{html.escape(position)}</span></div>"
+            )
+            st.markdown(meta, unsafe_allow_html=True)
+
+            source = p.get("source")
+            if source == "modele":
+                st.caption(
+                    "Signalement du classifieur local : hypothèse à vérifier, pas une vulnérabilité confirmée.")
+            elif p.get("categorie") == "retrait_decouvert_non_persistant":
+                st.caption(
+                    "Contrôle de cohérence métier local : la preuve montre un calcul de solde non persisté.")
+            elif p.get("categorie") == "controleur_ressource_incomplet":
+                st.caption(
+                    "Contrôle structurel local : il signale un squelette fonctionnel incomplet, "
+                    "pas une vulnérabilité de sécurité.")
+            else:
+                regle = p.get("regle")
+                origine = f"Règle locale {regle}" if regle else "Règle locale"
+                st.caption(
+                    f"{origine} : motif détecté; l'impact et l'exploitabilité dépendent du contexte.")
+
+            if code_preuve is not None:
+                st.markdown("**Preuve dans le code analysé**")
+                with st.container(key=f"code-block-finding-{cle}-{i}-excerpt"):
+                    afficher_code_preuve(
+                        code_preuve, portion, r.get("code_langage") or None)
+                    if rang_a_modifier is not None:
+                        with st.container(key=f"code-actions-finding-{cle}-{i}-excerpt-modify"):
+                            st.button(
+                                "Modifier le code", key=f"code-edit-finding-{cle}-{i}-excerpt",
+                                icon=":material/edit:", type="secondary", width="content",
+                                help="Modifier ce message puis relancer l'analyse",
+                                on_click=demarrer_edition, args=(rang_a_modifier,),
+                            )
+                    if portion is None:
+                        st.caption("La partie exacte déclenchant le constat n'a pas pu être isolée.")
+            elif r.get("code_source") is not None:
+                st.warning("L'extrait fourni ne correspond pas au code original; la preuve n'est pas affichée.")
+            else:
+                st.warning("Aucun extrait source vérifiable n'est disponible pour ce constat.")
+            if p.get("categorie") == "secret_en_clair" and code_preuve is not None:
+                st.caption("La valeur littérale du secret est masquée dans le rapport.")
+
+            explication = p.get("probleme") or p.get("explication")
+            if explication:
+                st.markdown(f"**Pourquoi ce code est problématique :** {explication}")
+            if p.get("cause"):
+                st.markdown(f"**Cause technique :** {p['cause']}")
+            if p.get("risque"):
+                st.markdown(f"**Conséquence ou risque potentiel :** {p['risque']}")
+            solution = p.get("solution") or p.get("conseil")
+            if p.get("correction"):
+                st.markdown("**Code corrigé proposé**")
+                if solution:
+                    st.markdown(solution)
+                afficher_bloc_code(
+                    p["correction"], f"finding-{cle}-{i}-fix", r.get("code_langage") or None)
+            elif solution:
+                st.markdown(f"**Correction recommandée :** {solution}")
+            if p.get("correction_note"):
+                if p.get("correction"):
+                    st.caption(p["correction_note"])
+                else:
+                    st.caption(f"Bloc de code non fourni : {p['correction_note']}")
 
     if r.get("optimisations"):
         st.markdown("#### Optimisations possibles")
@@ -410,13 +607,22 @@ def afficher_rapport(r, cle):
                 afficher_bloc_code(
                     o["suggestion"], f"optimization-{cle}-{i}", r["code_langage"] or None)
 
-    st.caption("Les tests du projet n'ont pas été exécutés.")
+    st.markdown("#### Bilan final")
+    st.markdown(bilan_final(r))
 
 
-def afficher_bouton_copier(code, cle):
-    contenu = json.dumps(code, ensure_ascii=True)
-    for caractere, echappement in (("<", r"\u003c"), (">", r"\u003e"), ("&", r"\u0026")):
-        contenu = contenu.replace(caractere, echappement)
+def afficher_bouton_copier(code, cle, selecteur=None):
+    if selecteur:
+        contenu = (
+            "(() => { try { "
+            f"const field = window.parent.document.querySelector({json.dumps(selecteur)}); "
+            "return field ? field.value : null; "
+            "} catch (error) { return null; } })()"
+        )
+    else:
+        contenu = json.dumps(code, ensure_ascii=True)
+        for caractere, echappement in (("<", r"\u003c"), (">", r"\u003e"), ("&", r"\u0026")):
+            contenu = contenu.replace(caractere, echappement)
     html_bouton = f"""
     <div class="copy-control">
     <button id="copier-{cle}" type="button" aria-label="Copier le code" title="Copier le code">
@@ -427,16 +633,51 @@ def afficher_bouton_copier(code, cle):
     </button>
     </div>
     <style>
-      .copy-control button{{cursor:pointer}}
+      html, body {{margin:0; padding:0; background:transparent}}
+      .copy-control {{display:flex; align-items:center; justify-content:center}}
+      .copy-control button {{
+        box-sizing:border-box; display:flex; align-items:center; justify-content:center;
+        width:2.15rem; height:2.15rem; padding:0; cursor:pointer;
+        border:1px solid #E2E8F0; border-radius:9px;
+        background:#FFFFFF; color:#64748B; box-shadow:0 1px 4px #142D4E12;
+      }}
+      .copy-control button:hover {{color:#147D75; border-color:#B8D7D3; background:#F4F7FA}}
+      .copy-control button:focus-visible {{outline:2px solid #147D75; outline-offset:2px}}
+      .copy-control button svg {{
+        width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.7;
+        stroke-linecap:round; stroke-linejoin:round;
+      }}
+      .copy-control button.copy-control-dark {{
+        border-color:#35465E; background:#162235; color:#D7E0EC;
+      }}
+      .copy-control button.copy-control-dark:hover {{
+        border-color:#2DD4BF; background:#20334A; color:#2DD4BF;
+      }}
     </style>
     <script>
       (() => {{
-      const codeToCopy = {contenu};
+      const getCodeToCopy = () => {contenu};
       const button = document.getElementById("copier-{cle}");
+      try {{
+        const root = window.parent.document.documentElement;
+        if (window.parent.getComputedStyle(root).colorScheme.includes("dark")) {{
+          button.classList.add("copy-control-dark");
+        }}
+      }} catch (error) {{
+        button.title = "Copier le code";
+      }}
       button.addEventListener("click", async () => {{
         try {{
+          const codeToCopy = getCodeToCopy();
+          if (codeToCopy === null) throw new Error("Code source indisponible");
           await navigator.clipboard.writeText(codeToCopy);
         }} catch (error) {{
+          const codeToCopy = getCodeToCopy();
+          if (codeToCopy === null) {{
+            button.setAttribute("aria-label", "Copie impossible");
+            button.title = "Copie impossible";
+            return;
+          }}
           const field = document.createElement("textarea");
           field.value = codeToCopy;
           field.style.position = "fixed";
@@ -464,15 +705,24 @@ def afficher_bouton_copier(code, cle):
     st.html(html_bouton, unsafe_allow_javascript=True)
 
 
-def afficher_bloc_code(code, cle, langage=None, rang_a_modifier=None):
+def afficher_bloc_code(
+    code, cle, langage=None, rang_a_modifier=None, position_preuve=None, texte_surligne=None,
+):
     with st.container(key=f"code-block-{cle}"):
-        st.code(code, language=langage)
-        with st.container(key=f"code-actions-{cle}"):
-            colonnes = st.columns([1, 1] if rang_a_modifier is not None else [1])
-            with colonnes[0]:
-                afficher_bouton_copier(code, cle)
+        if position_preuve is not None:
+            afficher_code_preuve(code, texte_surligne, langage)
             if rang_a_modifier is not None:
-                with colonnes[1]:
+                with st.container(key=f"code-actions-{cle}-modify"):
+                    st.button(
+                        "Modifier le code", key=f"code-edit-{cle}",
+                        icon=":material/edit:", type="secondary", width="content",
+                        help="Modifier ce message puis relancer l'analyse",
+                        on_click=demarrer_edition, args=(rang_a_modifier,),
+                    )
+        else:
+            st.code(code, language=langage)
+            if rang_a_modifier is not None:
+                with st.container(key=f"code-actions-{cle}-modify"):
                     st.button(
                         "Modifier le code", key=f"code-edit-{cle}",
                         icon=":material/edit:", type="secondary", width="content",
@@ -496,23 +746,68 @@ def afficher_revue_pull_request(revue):
     fichiers = revue.get("fichiers", [])
     analyses = [f for f in fichiers if f.get("rapport")]
     constats = sum(len(f["rapport"]["problemes"]) for f in analyses)
+    bilan = revue.get("bilan_fichiers") or {
+        "fichiers_declares": revue.get("fichiers_modifies", len(fichiers)),
+        "fichiers_recuperes": len(fichiers),
+        "fichiers_analyses": len(analyses),
+        "fichiers_ignores": sum(bool(f.get("motif_non_analyse")) for f in fichiers),
+        "fichiers_indisponibles": sum(bool(f.get("erreur")) for f in fichiers),
+        "fichiers_non_recuperes": 0,
+    }
+    st.caption(
+        "Couverture des fichiers : "
+        f"{bilan.get('fichiers_declares', len(fichiers))} modifiés · "
+        f"{bilan.get('fichiers_recuperes', len(fichiers))} récupérés · "
+        f"{bilan.get('fichiers_analyses', len(analyses))} analysés · "
+        f"{bilan.get('fichiers_ignores', 0)} ignorés · "
+        f"{bilan.get('fichiers_indisponibles', 0)} indisponibles · "
+        f"{bilan.get('fichiers_non_recuperes', 0)} non récupérés"
+    )
     if revue.get("erreur"):
         st.warning(revue["erreur"])
-    elif not fichiers:
+        if bilan.get("fichiers_non_recuperes"):
+            st.warning(
+                f"{bilan['fichiers_non_recuperes']} fichier(s) n'ont pas pu être récupérés; "
+                "la revue est partielle.")
+    elif not fichiers and not bilan.get("fichiers_declares"):
         st.info("Cette Pull Request ne contient aucun fichier modifié.")
-    elif not analyses:
-        st.info("Les changements et leurs différences sont affichés ci-dessous.")
-    elif constats:
-        st.markdown(f"La revue a relevé des points à vérifier dans **{sum(bool(f['rapport']['problemes']) for f in analyses)}** fichier(s).")
+    elif not fichiers:
+        st.warning(
+            "Aucun fichier n'a été récupéré pour cette PR; les changements n'ont donc pas été analysés.")
     else:
-        st.markdown(f"La revue a examiné **{len(analyses)}** fichier(s) de code sans relever de problème dans les contrôles effectués.")
+        if constats:
+            st.markdown(
+                f"Des constats sont présentés pour **{len(analyses)}** fichier(s) analysé(s), "
+                f"sur **{bilan.get('fichiers_declares', len(fichiers))}** fichier(s) modifié(s).")
+        elif analyses:
+            st.markdown(
+                f"Aucun constat dans les contrôles exécutés sur **{len(analyses)}** "
+                "fichier(s) analysé(s).")
+        else:
+            st.info("Les changements et leurs différences sont affichés ci-dessous.")
+
+        fichiers_non_couverts = (
+            bilan.get("fichiers_ignores", 0)
+            + bilan.get("fichiers_indisponibles", 0)
+            + bilan.get("fichiers_non_recuperes", 0)
+        )
+        if fichiers_non_couverts:
+            st.warning(
+                f"Revue partielle : {fichiers_non_couverts} fichier(s) n'ont pas reçu "
+                "une analyse complète. Les raisons sont indiquées avec chaque fichier.")
+    if revue.get("note_couverture"):
+        st.warning(revue["note_couverture"])
 
     st.markdown(f"#### Fichiers modifiés · {revue.get('fichiers_modifies', len(fichiers))}")
     for index, fichier in enumerate(fichiers):
         libelle = (f"{fichier['nom']} · +{fichier['ajouts']} −{fichier['suppressions']}"
                    if fichier.get("statut") != "removed" else f"{fichier['nom']} · supprimé")
         with st.expander(libelle, expanded=False):
-            st.caption(f"{fichier.get('statut', 'modifié')} · {fichier.get('langage') or 'fichier non pris en charge'}")
+            st.caption(f"{fichier.get('statut', 'modifié')}")
+            if fichier.get("motif_non_analyse"):
+                st.caption(f"Non analysé : {fichier['motif_non_analyse']}")
+            elif not fichier.get("langage") and not fichier.get("motif_non_analyse"):
+                st.caption("Type de fichier non pris en charge pour l'analyse automatique.")
             if fichier.get("diff"):
                 st.markdown("**Diff de la Pull Request**")
                 afficher_bloc_code(fichier["diff"], f"pr-diff-{index}", "diff")
@@ -590,26 +885,40 @@ def afficher_echange(echange, rang, echanges):
                                   and st.session_state.edition["origine"] == rang)
                 if edition_active:
                     with st.container(key=f"edition-zone-{rang}"):
-                        st.text_area("Code", key=f"texte_edition_{rang}", height=220,
-                                     placeholder="Modifiez directement votre code ici…",
-                                     label_visibility="collapsed")
-                        actions = st.columns([5, 1, 1], vertical_alignment="center")
-                        actions[1].button("Annuler", key=f"cancel_edit_{rang}", type="tertiary",
-                                          width="stretch", on_click=annuler_edition)
-                        if actions[2].button("Analyser", key=f"save_edit_{rang}", type="primary",
-                                             icon=":material/arrow_upward:", width="stretch"):
-                            st.session_state.a_modifier = {
-                                "code": st.session_state[f"texte_edition_{rang}"], "origine": rang}
-                            st.session_state.edition = None
+                        with st.form(key=f"edit-form-{rang}", clear_on_submit=False):
+                            with st.container(key=f"code-block-editor-{rang}"):
+                                code_modifie = st.text_area(
+                                    "Code", key=f"texte_edition_{rang}", height=220,
+                                    placeholder="Modifiez directement votre code ici…",
+                                    label_visibility="collapsed",
+                                )
+                                with st.container(key=f"code-actions-editor-{rang}"):
+                                    afficher_bouton_copier(
+                                        code_modifie, f"editor-{rang}",
+                                    )
+                            actions = st.columns([5, 1, 1], vertical_alignment="center")
+                            annuler = actions[1].form_submit_button(
+                                "Annuler", type="tertiary", width="stretch")
+                            envoyer = actions[2].form_submit_button(
+                                "Envoyer", type="primary", icon=":material/arrow_upward:",
+                                width="stretch",
+                            )
+                        if annuler:
+                            annuler_edition()
+                            st.rerun()
+                        if envoyer:
+                            traiter_envoi(
+                                code_modifie, echange["nom_fichier"], origine=rang,
+                                langage=echange["code_langage"],
+                            )
                 else:
-                    entete_code = (f"{echange['nom_fichier']} · {echange['langage'] or 'Code'}"
-                                   f" · {echange['nb_lignes']} lignes")
+                    entete_code = f"{echange['nom_fichier']} · {echange['nb_lignes']} lignes"
                     with st.expander(entete_code, expanded=False):
                         afficher_bloc_code(
                             echange["code"], f"source-{rang}", echange["code_langage"] or None,
                             rang_a_modifier=rang,
                         )
-    assistant_col, droite_vide = st.columns([3, 1], gap="small")
+    assistant_col, droite_vide = st.columns([7, 1], gap="small")
     with assistant_col:
         with st.chat_message("assistant"):
             if echange.get("erreur"):
@@ -630,12 +939,22 @@ def afficher_echange(echange, rang, echanges):
                             origine=rang, langage=choix,
                         )
             else:
-                afficher_rapport(dict(echange["rapport"], code_source=echange["code"]), rang)
+                afficher_rapport(
+                    dict(echange["rapport"], code_source=echange["code"]),
+                    rang,
+                    rang_a_modifier=rang,
+                )
                 base = os.path.splitext(echange["nom_fichier"])[0]
                 with st.container(key=f"message-actions-assistant-{rang}"):
-                    st.download_button("Exporter en PDF", data=generer_pdf(echange["rapport"]),
-                                       file_name=f"revue_{base}.pdf", mime="application/pdf",
-                                       key=f"pdf_{rang}", icon=":material/download:", width="content")
+                    st.download_button(
+                        "Exporter en PDF",
+                        data=generer_pdf(dict(echange["rapport"], code_source=echange["code"])),
+                        file_name=f"revue_{base}.pdf",
+                        mime="application/pdf",
+                        key=f"pdf_{rang}",
+                        icon=":material/download:",
+                        width="content",
+                    )
 
 
 def ajouter_echange(echange):
@@ -646,6 +965,7 @@ def ajouter_echange(echange):
             code=echange.get("code", ""),
             nom_fichier=echange.get("nom_fichier", ""),
             langage=echange.get("code_langage", ""),
+            problemes=(echange.get("rapport") or {}).get("problemes"),
         )
     conv["id"] = historique.enregistrer(conv)
     st.query_params["conversation"] = str(conv["id"])
@@ -667,7 +987,7 @@ def traiter_envoi(code, nom_importe, origine=None, langage=None):
                 with st.chat_message("user"):
                     st.code(code, language=None)
     defiler_vers_le_bas()
-    assistant_col, _ = st.columns([3, 1], gap="small")
+    assistant_col, _ = st.columns([7, 1], gap="small")
     with assistant_col:
         with st.chat_message("assistant"):
             libelle = "La version modifiée" if origine is not None else "Votre code"
@@ -783,7 +1103,7 @@ def afficher_ligne_historique(conversation, actif):
                         nouveau_titre = st.text_input(
                             "Titre", value=conversation["titre"], max_chars=90,
                             key=f"history-title-input-{identifiant}",
-                            placeholder="Ex. Analyse Python — Authentification",
+                            placeholder="Ex. Revue de l'authentification PHP",
                         )
                         sauvegarder = st.form_submit_button(
                             "Enregistrer", type="primary", width="stretch")
@@ -958,20 +1278,22 @@ else:
     afficher_accueil()
 
 # ------------------------------------------------------------------ zone de saisie fixée en bas
-if not mode_pr:
+if not mode_pr and st.session_state.edition is None:
     with st.bottom:
         if limite_atteinte:
             st.caption(f"Cette conversation a atteint la limite de {MAX_REQUETES} requêtes. "
                        "Vous pouvez modifier un code existant ou démarrer une nouvelle conversation.")
-        saisie = st.chat_input("Collez votre code ou ajoutez un fichier…", key="code-composer",
-                               disabled=limite_atteinte, accept_file=True, file_type=EXTENSIONS)
+        saisie = st.chat_input(
+            "Collez votre code ou ajoutez un fichier…", key="code-composer",
+            disabled=limite_atteinte, accept_file=True, file_type=EXTENSIONS,
+        )
         st.markdown('<div class="composer-hint">Analyse multilangage · Détection automatique du langage</div>',
                     unsafe_allow_html=True)
 else:
     saisie = None
 
 # ------------------------------------------------------------------ envois
-envoi = st.session_state.pop("a_modifier", None)
+envoi = None
 if saisie:
     if isinstance(saisie, str):
         if saisie.strip():

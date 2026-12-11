@@ -40,9 +40,13 @@ def _ligne_probable(bloc, categorie):
     indices = CATEGORIES.get(categorie, {}).get("indices", [])
     import_ = re.compile(r"^\s*(import|from|#include|using|require|package)\b")
     for i, ligne in enumerate(bloc.texte.splitlines()):
-        if ligne.strip() and not import_.match(ligne) and any(re.search(motif, ligne) for motif in indices):
-            return bloc.debut + i, ligne.strip()
-    return bloc.debut, bloc.texte.strip().splitlines()[0][:200] if bloc.texte.strip() else ""
+        if not ligne.strip() or import_.match(ligne):
+            continue
+        for motif in indices:
+            correspondance = re.search(motif, ligne)
+            if correspondance:
+                return bloc.debut + i, ligne.strip(), correspondance.group(0)
+    return None, "", ""
 
 
 def analyser_blocs(blocs, langage) -> list[Constat]:
@@ -63,7 +67,7 @@ def analyser_blocs(blocs, langage) -> list[Constat]:
         categorie, confiance = classes[indice], float(probas[indice])
         if categorie == "aucune" or confiance < SEUIL_CONFIANCE or categorie not in CATEGORIES:
             continue
-        ligne, extrait = _ligne_probable(bloc, categorie)
+        ligne, extrait, partie = _ligne_probable(bloc, categorie)
         constats.append({
             "source": "modele",
             "ligne": ligne,
@@ -73,6 +77,7 @@ def analyser_blocs(blocs, langage) -> list[Constat]:
             "explication": CATEGORIES[categorie]["explication"],
             "correction": CATEGORIES[categorie]["correction"],
             "extrait": extrait[:200],
+            "partie_problematique": partie,
             "bloc": (bloc.debut, bloc.fin),
             "confiance": round(confiance, 3),   # usage interne uniquement (jamais affiché)
         })

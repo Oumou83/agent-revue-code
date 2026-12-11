@@ -33,6 +33,7 @@ def main():
         try:
             rapport = analyser(code, nom_fichier=os.path.basename(chemin), langage=langage)
             rapport["nom_fichier"] = chemin
+            rapport["code_source"] = code
             verdicts.append(rapport["verdict"])
             sections.append(en_markdown(rapport, titre_niveau="###"))
         except ErreurAnalyse as erreur:

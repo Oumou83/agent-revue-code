@@ -86,6 +86,12 @@ CATEGORIES = {
         "explication": "Cette écriture fonctionne mais rend le code moins fiable ou moins lisible.",
         "correction": "Appliquer la bonne pratique indiquée.",
     },
+    "coherence_donnees": {
+        "libelle": "Cohérence des données et des fichiers", "gravite": "Moyen",
+        "indices": [],
+        "explication": "Des opérations liées entre le stockage et la base de données peuvent laisser un état partiel.",
+        "correction": "Ordonnancer les opérations pour ne pas supprimer une ressource avant que sa mise à jour soit persistée.",
+    },
     "syntaxe": {
         "libelle": "Erreur de syntaxe", "gravite": "Élevé",
         "indices": [],

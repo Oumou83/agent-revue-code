@@ -13,6 +13,8 @@ disponible localement. Les constats sont fusionnés dans un rapport détaillé s
 - Analyse locale automatique des Pull Requests via GitHub Actions ; le rapport apparaît dans les logs
   et aucun commentaire n'est publié.
 - Export PDF des rapports.
+- Preuves liées au fichier et aux lignes source; corrections copiables quand elles sont déductibles,
+  et diagnostics de compilation distingués des erreurs de syntaxe.
 - Analyse statique : aucun programme soumis n'est exécuté par l'agent.
 - Docker n'est pas nécessaire. Des vérifications de syntaxe supplémentaires utilisent les outils locaux
   disponibles (Node.js, Java, PHP, GCC ou G++); sans eux, l'analyse multilangage reste disponible.
@@ -20,11 +22,15 @@ disponible localement. Les constats sont fusionnés dans un rapport détaillé s
 ## Installation
 ```powershell
 python -m venv .venv
-.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-streamlit run app.py
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m streamlit run app.py
 ```
+
+Lancez l'installation et Streamlit avec le même interpréteur `.venv\Scripts\python.exe`.
+Pour réparer un environnement existant, réinstallez les dépendances avec
+`.\.venv\Scripts\python.exe -m pip install -r requirements.txt`; un `pip` ou `streamlit`
+global peut utiliser un autre scikit-learn que celui du modèle.
 
 L'installation utilise le classifieur fourni et ne télécharge aucun dataset. N'exécutez pas
 `entrainement/entrainer_modele.py` pour l'instant : sa source de données n'est pas validée comme

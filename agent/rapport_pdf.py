@@ -12,6 +12,10 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import cm
 from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
+from agent.fusion import (
+    bilan_final, categorie_libelle, position_probleme, preparer_rapport_affichage,
+)
+
 COULEURS = {"Critique": colors.HexColor("#B71C1C"), "Élevé": colors.HexColor("#E65100"),
             "Moyen": colors.HexColor("#F9A825"), "Faible": colors.HexColor("#2E7D32")}
 BLEU = colors.HexColor("#1F3A5F")
@@ -30,7 +34,7 @@ def _p(texte, style):
 
 def _code(texte, style):
     lignes = []
-    for ligne in _propre(texte).strip().splitlines():
+    for ligne in _propre(texte).splitlines():
         lignes += textwrap.wrap(ligne, 95, subsequent_indent="    ", drop_whitespace=False) or [""]
     contenu = "<br/>".join(escape(l).replace(" ", "&nbsp;") for l in lignes)
     tableau = Table([[Paragraph(contenu, style)]], colWidths=[17 * cm])
@@ -63,7 +67,7 @@ def generer_pdf(rapport):
     s_code = ParagraphStyle("code", fontName="Courier", fontSize=8, leading=10)
     s_badge = ParagraphStyle("badge", parent=s_texte, fontSize=9, textColor=colors.white, fontName="Helvetica-Bold")
 
-    r = rapport
+    r = preparer_rapport_affichage(rapport, rapport.get("code_source"))
     elements = [_p("Rapport de revue de code", s_titre)]
 
     infos = [["Fichier", r["nom_fichier"]], ["Langage", r["langage"]], ["Date de l'analyse", r["date"]],
@@ -75,12 +79,35 @@ def generer_pdf(rapport):
 
     elements.append(_p("Résumé général", s_h2))
     elements.append(_p(r["resume"], s_texte))
+    if r.get("points_positifs"):
+        elements.append(_p("Points positifs observés", s_h2))
+        elements.extend(_p(f"- {point}", s_texte) for point in r["points_positifs"])
+    if r.get("structure"):
+        elements.append(_p("Repères structurels du source", s_h2))
+        elements.append(_p(r["structure"], s_texte))
+    for note in r.get("notes_validation", []):
+        elements.append(_p("Validation à compléter", s_h2))
+        elements.append(_p(note["message"], s_texte))
+        if note.get("correction"):
+            elements += [_p("Exemple de commande :", s_petit), _code(note["correction"], s_code)]
+        if note.get("correction_note"):
+            elements.append(_p(note["correction_note"], s_texte))
 
-    elements.append(_p("Problèmes et failles détectés", s_h2))
+    elements.append(_p("Problèmes détectés", s_h2))
     if not r["problemes"]:
-        elements.append(_p("Aucun problème détecté.", s_texte))
+        elements.append(_p("Aucun constat confirmé n'a été relevé par les contrôles exécutés.", s_texte))
     for i, p in enumerate(r["problemes"], start=1):
-        entete = Table([[_p(p["gravite"], s_badge), _p(f"{i}. {p['titre']} - ligne {p['ligne']}", s_texte)]],
+        position = position_probleme(p)
+        details = "<br/>".join(
+            escape(_propre(texte))
+            for texte in (
+                f"{i}. {p['titre']}",
+                f"Catégorie : {categorie_libelle(p['categorie'])}",
+                f"Fichier : {r['nom_fichier']}",
+                f"Localisation : {position}",
+            )
+        )
+        entete = Table([[_p(p["gravite"], s_badge), Paragraph(details, s_texte)]],
                        colWidths=[2.3 * cm, 14.7 * cm])
         entete.setStyle(TableStyle([("BACKGROUND", (0, 0), (0, 0), COULEURS.get(p["gravite"], BLEU)),
                                     ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("FONTNAME", (1, 0), (1, 0), "Helvetica-Bold")]))
@@ -88,10 +115,23 @@ def generer_pdf(rapport):
         if p.get("extrait"):
             bloc += [_p("Code concerné :", s_petit), _code(p["extrait"], s_code), Spacer(1, 3)]
         bloc += [_p(p["explication"], s_texte), Spacer(1, 3)]
+        if p.get("cause"):
+            bloc += [_p("Cause technique :", s_petit), _p(p["cause"], s_texte), Spacer(1, 3)]
+        if p.get("risque"):
+            bloc += [_p("Risque potentiel :", s_petit), _p(p["risque"], s_texte), Spacer(1, 3)]
         if p.get("correction"):
-            bloc += [_p("Correction proposée :", s_petit), _code(p["correction"], s_code)]
-        elif p.get("conseil"):
-            bloc += [_p("Correction proposée : " + p["conseil"], s_texte)]
+            bloc.append(_p("Code corrigé proposé", s_petit))
+            explication_correction = p.get("solution") or p.get("conseil")
+            if explication_correction:
+                bloc.append(_p(explication_correction, s_texte))
+            bloc.append(_code(p["correction"], s_code))
+        elif p.get("solution") or p.get("conseil"):
+            bloc += [
+                _p("Correction recommandée :", s_petit),
+                _p(p.get("solution") or p["conseil"], s_texte),
+            ]
+        if p.get("correction_note"):
+            bloc.append(_p(p["correction_note"], s_texte))
         elements += [KeepTogether(bloc), Spacer(1, 10)]
 
     if r.get("optimisations"):
@@ -102,6 +142,8 @@ def generer_pdf(rapport):
             if o.get("suggestion"):
                 elements += [_code(o["suggestion"], s_code), Spacer(1, 4)]
 
+    elements.append(_p("Bilan final", s_h2))
+    elements.append(_p(bilan_final(r), s_texte))
     elements += [Spacer(1, 14), _p("L'agent propose des corrections : il ne modifie jamais le code original.", s_petit)]
     doc.build(elements, onFirstPage=_pied, onLaterPages=_pied)
     return tampon.getvalue()

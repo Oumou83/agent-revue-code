@@ -102,6 +102,13 @@ def deduire_nom(code_langage, code):
         classe = re.search(r"\bpublic\s+(?:final\s+|abstract\s+)*(?:class|interface|enum|record)\s+(\w+)", code)
         if classe:
             return classe.group(1) + ".java"
+    if code_langage == "php":
+        classe = re.search(
+            r"(?m)^\s*(?:(?:abstract|final)\s+)*class\s+([A-Za-z_]\w*)",
+            code,
+        )
+        if classe:
+            return classe.group(1) + ".php"
     motifs = {
         "python": r"^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(",
         "javascript": r"^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(",

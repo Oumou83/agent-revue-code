@@ -14,13 +14,19 @@ from datetime import date, datetime
 
 from agent.langages import LANGAGES, detecter_langage, langage_depuis_nom
 
-CHEMIN_BASE = os.path.join(os.path.dirname(__file__), "..", "donnees", "historique.db")
+CHEMIN_BASE = os.path.abspath(os.environ.get(
+    "CODELENS_HISTORY_DB",
+    os.path.join(os.path.dirname(__file__), "..", "donnees", "historique.db"),
+))
 SUJETS = (
     (r"\b(?:auth|authentication|authentification|login|connexion|connecter|password|mot de passe)\b",
      "Authentification"),
     (r"\b(?:student|students|etudiant|etudiants|eleve|eleves)\b", "Gestion des étudiants"),
+    (r"\b(?:parse|parser|parsing|traitement|processing|data|donnees)\b",
+     "Traitement des données"),
     (r"\b(?:detect\w*|detection)\b.{0,24}\b(?:language|langage)\b|\b(?:language|langage)\b.{0,24}\b(?:detect\w*|detection)\b",
      "Détection du langage"),
+    (r"\b(?:form|forms|formulaire|formulaires)\b", "Formulaire"),
     (r"\b(?:validation|validate\w*|validator|valider\w*)\b", "Validation des données"),
     (r"\b(?:user|users|utilisateur|utilisateurs|account|accounts|compte|comptes)\b",
      "Gestion des utilisateurs"),
@@ -48,7 +54,7 @@ def _nom_base(nom_fichier):
     return os.path.splitext(nom)[0], nom
 
 
-def generer_titre(code="", nom_fichier="", langage="", pr_numero=None, pr_titre=""):
+def generer_titre(code="", nom_fichier="", langage="", pr_numero=None, pr_titre="", problemes=None):
     """Construit un titre lisible sans exposer de noms de fonctions ou de tests."""
     if pr_numero is not None:
         titre_pr = " ".join(str(pr_titre or "").split())
@@ -62,20 +68,29 @@ def generer_titre(code="", nom_fichier="", langage="", pr_numero=None, pr_titre=
     if code_langage in {"js", "ecmascript"}:
         code_langage = "javascript"
     etiquette = LANGAGES[code_langage].nom if code_langage in LANGAGES else None
-    base, nom_complet = _nom_base(nom_fichier)
+    base, _ = _nom_base(nom_fichier)
 
     sujet = _sujet(base) or _sujet(code)
     if etiquette and sujet:
-        return _raccourcir(f"Analyse {etiquette} — {sujet}")
+        if sujet == "Authentification":
+            action = "Correction de l'authentification" if problemes else "Revue de l'authentification"
+            return _raccourcir(f"{action} {etiquette}")
+        if sujet == "Formulaire":
+            return _raccourcir(f"Revue de sécurité d'un formulaire · {etiquette}")
+        return _raccourcir(f"{sujet} · {etiquette}")
 
     base_normalisee = _normaliser_texte(base).replace("_", " ").replace("-", " ").strip()
-    if etiquette and base_normalisee in {"extrait python", "extrait javascript", "extrait java",
-                                        "extrait php", "extrait c", "extrait cpp"}:
-        return _raccourcir(f"Analyse {etiquette} — {nom_complet}")
+    if etiquette and base_normalisee not in {
+        "", "code", "mon code", "extrait", "snippet", "sample", "test",
+        "extrait python", "extrait javascript", "extrait java", "extrait php",
+        "extrait c", "extrait cpp",
+    }:
+        nom_lisible = " ".join(mot.capitalize() for mot in base_normalisee.split())
+        return _raccourcir(f"Revue de {nom_lisible} · {etiquette}")
 
     if etiquette:
-        return f"Nouvelle analyse {etiquette}"
-    return "Analyse de code"
+        return f"Revue de code · {etiquette}"
+    return "Revue de code"
 
 
 def _raccourcir(titre, limite=76):
@@ -148,6 +163,7 @@ def _titre_automatique(titre, echanges, github):
             code=premier.get("code") or rapport.get("code_source", ""),
             nom_fichier=premier.get("nom_fichier", ""),
             langage=premier.get("code_langage") or rapport.get("code_langage") or "",
+            problemes=rapport.get("problemes"),
         )
 
     extensions = {extension for langage in LANGAGES.values() for extension in langage.extensions}
@@ -161,6 +177,7 @@ def _titre_automatique(titre, echanges, github):
             code=premier.get("code") or rapport.get("code_source", ""),
             nom_fichier=premier.get("nom_fichier") or titre_normalise,
             langage=premier.get("code_langage") or rapport.get("code_langage") or "",
+            problemes=rapport.get("problemes"),
         )
     return titre_normalise or "Analyse de code"
 

@@ -53,7 +53,14 @@ def analyser(code, nom_fichier=None, langage=None, etape=lambda message: None) -
     # 3. Vérification syntaxique locale, uniquement avec des outils de parsing non exécutants.
     etape("Vérification de la syntaxe")
     erreur = verifier_syntaxe(langage, nom_fichier, code)
-    if erreur:
+    notes_validation = []
+    if erreur and erreur.get("type") == "validation_incomplete":
+        notes_validation.append({
+            "message": erreur["message"],
+            "correction": erreur.get("correction"),
+            "correction_note": erreur.get("correction_note", ""),
+        })
+    elif erreur:
         constats.append({
             "source": "regle",
             "ligne": erreur["ligne"],
@@ -69,5 +76,16 @@ def analyser(code, nom_fichier=None, langage=None, etape=lambda message: None) -
 
     # 4. Le rapport repose uniquement sur les moteurs locaux effectivement appelés.
     etape("Génération du rapport")
-    return fusion.construire_rapport(
-        nom_fichier, LANGAGES[langage], nb_lignes, constats, analyse_complete=True)
+    rapport = fusion.construire_rapport(
+        nom_fichier, LANGAGES[langage], nb_lignes, constats, analyse_complete=True,
+        code_source=code)
+    if notes_validation:
+        rapport["notes_validation"] = notes_validation
+        rapport["resume"] = (
+            "Les contrôles statiques n'ont relevé aucun constat confirmé. "
+            "La compilation n'a pas pu être vérifiée complètement dans ce contexte isolé."
+            if not rapport["problemes"] else rapport["resume"]
+        )
+        if not rapport["problemes"]:
+            rapport["verdict"] = "Validation à compléter"
+    return rapport
