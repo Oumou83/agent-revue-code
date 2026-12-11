@@ -1,61 +1,52 @@
 # main.py
-# Point de départ de l'agent : il relie toutes les parties.
-# Étapes : lire la PR -> cerveau n°1 (notre modèle) -> cerveau n°2 (Gemini) -> publier le commentaire.
- 
+# Mode GitHub : lancé par GitHub Actions à chaque pull request.
+# Il analyse localement chaque fichier de code modifié avec le pipeline de l'interface
+# et affiche le rapport dans les logs, sans publier ni modifier le dépôt.
+
 import os
- 
-from agent.github_client import recuperer_fichiers_modifies, publier_commentaire
-from agent.detecteur import analyser_fichiers, resumer
-from agent.llm_reviewer import analyser_code
- 
-TAILLE_MAX = 30000  # limite de caractères envoyés à Gemini (évite les PR trop grosses)
-def preparer_code(fichiers):
-    """Rassemble les modifications de tous les fichiers en un seul texte."""
-    morceaux = []
-    for fichier in fichiers:
-        if "patch" in fichier:  # "patch" = les lignes modifiées du fichier
-            morceaux.append(
-                f"### Fichier : {fichier['filename']}\n```diff\n{fichier['patch']}\n```"
-            )
-    return "\n\n".join(morceaux)[:TAILLE_MAX]
- 
- 
-def lire_resultats_tests():
-    """Lit le fichier produit par pytest dans GitHub Actions."""
-    if os.path.exists("resultats_tests.txt"):
-        with open("resultats_tests.txt", encoding="utf-8", errors="ignore") as f:
-            return f.read()[-5000:]  # on garde la fin, là où se trouve le résumé
-    return "Aucun résultat de test disponible."
- 
- 
+
+from agent.github_client import recuperer_fichiers_modifies
+from agent.langages import langage_depuis_nom
+from agent.pipeline import ErreurAnalyse, analyser
+from agent.rapport_texte import en_markdown
+
 def main():
-    depot = os.environ["GITHUB_REPOSITORY"]  # ex. : oumou-coulibaly/agent-revue-code
+    depot = os.environ["GITHUB_REPOSITORY"]
     numero_pr = os.environ["PR_NUMBER"]
- 
     print(f"Analyse de la pull request n°{numero_pr} du dépôt {depot}...")
+
     fichiers = recuperer_fichiers_modifies(depot, numero_pr)
-    code = preparer_code(fichiers)
- 
-    if not code:
-        publier_commentaire(depot, numero_pr, "🤖 Aucun code à analyser dans cette pull request.")
+    a_analyser = [f["filename"] for f in fichiers
+                  if f.get("status") != "removed" and langage_depuis_nom(f["filename"])
+                  and os.path.exists(f["filename"])]
+
+    if not a_analyser:
+        print("Aucun fichier de code à analyser.")
         return
- 
-    # Cerveau n°1 : notre modèle entraîné détecte les fichiers à risque
-    verdict_modele = resumer(analyser_fichiers(fichiers))
- 
-    # Cerveau n°2 : Gemini explique, corrige, optimise et commente les tests
-    revue = analyser_code(code, lire_resultats_tests(), verdict_modele)
- 
-    commentaire = (
-        "## 🤖 Revue automatique de l'agent\n\n"
-        "### 🧠 Détection par notre modèle \n"
-        f"{verdict_modele}\n\n"
-        "### 💬 Analyse détaillée (Gemini)\n\n"
-        f"{revue}"
-    )
-    publier_commentaire(depot, numero_pr, commentaire)
-    print("Commentaire publié avec succès.")
- 
- 
+
+    sections, verdicts = [], []
+    for chemin in a_analyser:
+        print(f"  - {chemin}")
+        with open(chemin, encoding="utf-8", errors="replace") as f:
+            code = f.read()
+        langage = langage_depuis_nom(chemin)
+        try:
+            rapport = analyser(code, nom_fichier=os.path.basename(chemin), langage=langage)
+            rapport["nom_fichier"] = chemin
+            rapport["code_source"] = code
+            verdicts.append(rapport["verdict"])
+            sections.append(en_markdown(rapport, titre_niveau="###"))
+        except ErreurAnalyse as erreur:
+            sections.append(f"### {chemin}\n\nAnalyse impossible : {erreur}")
+
+    global_verdict = ("Corrections nécessaires" if "Corrections nécessaires" in verdicts else
+                      "Améliorations recommandées" if "Améliorations recommandées" in verdicts else
+                      "Prêt à être intégré")
+    rapport_pr = (f"## Revue locale de la pull request\n\n**Verdict global : {global_verdict}** "
+                  f"({len(a_analyser)} fichier(s) analysé(s))\n\n" + "\n\n---\n\n".join(sections))
+    print(rapport_pr)
+    print("Analyse terminée ; aucun commentaire n'a été publié.")
+
+
 if __name__ == "__main__":
     main()

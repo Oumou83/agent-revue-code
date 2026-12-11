@@ -1,188 +1,1319 @@
 # app.py
-# Interface web (Streamlit) de l'agent de revue de code.
-# Le développeur colle ou dépose son code, et l'agent applique le même mécanisme
-# que sur GitHub : cerveau n°1 (notre modèle) + cerveau n°2 (Gemini).
-# Gemini ne modifie jamais le code : il PROPOSE des corrections et explique.
-#
+# Interface web de l'agent de revue de code, organisée comme une conversation :
+# - les échanges (code envoyé + réponse de l'agent) s'empilent dans la partie centrale ;
+# - le code envoyé peut être modifié dans son message ; les versions précédentes restent archivées ;
+# - le compositeur en bas accepte le code collé et les fichiers importés ;
+# - une conversation accepte jusqu'à 12 requêtes, se supprime après confirmation, et reste
+#   disponible dans l'historique classé par dernière activité.
 # Lancement :  streamlit run app.py
 
+import html
+import json
 import os
-import subprocess
-import sys
-import tempfile
+import re
 
+import requests
 import streamlit as st
 
-from agent.detecteur import SEUIL, analyser_texte
-from agent.llm_reviewer import analyser_code
+from agent import historique
+from agent.fusion import (
+    bilan_final, categorie_libelle, preparer_rapport_affichage, redacter_secret,
+)
+from agent.langages import LANGAGES
+from agent.github_review import analyser_pull_request as examiner_pull_request
+from agent.pipeline import ErreurAnalyse, LangageNonReconnu, analyser
+from agent.rapport_pdf import generer_pdf
 
-# ------------------------------------------------------------------
-# 1. Configuration de la page
-# ------------------------------------------------------------------
-st.set_page_config(page_title="Agent de revue de code", page_icon="🤖", layout="wide")
+MAX_REQUETES = 12
+ETIQUETTES_ANALYSE = {
+    "Chargement du code": "Préparation de l'analyse...",
+    "Analyse en cours": "Analyse du code en cours...",
+    "Vérification de la syntaxe": "Vérification des problèmes détectés...",
+    "Génération du rapport": "Génération du rapport...",
+}
 
-# La clé Gemini est lue dans .streamlit/secrets.toml (jamais écrite dans le code)
-if "GEMINI_API_KEY" not in os.environ:
+st.set_page_config(page_title="CodeLens AI", layout="wide")
+
+# Le jeton GitHub est facultatif pour les dépôts privés.
+if "GITHUB_TOKEN" not in os.environ:
     try:
-        os.environ["GEMINI_API_KEY"] = st.secrets["GEMINI_API_KEY"]
+        os.environ["GITHUB_TOKEN"] = st.secrets["GITHUB_TOKEN"]
     except Exception:
         pass
+EXTENSIONS = [e.lstrip(".") for langage in LANGAGES.values() for e in langage.extensions]
 
+# Couleurs de gravité : utilisées uniquement à l'intérieur des rapports
+GRAVITE_COULEUR = {"Critique": "#B42318", "Élevé": "#C4320A", "Moyen": "#B54708", "Faible": "#067647"}
+LOGO_SVG = """
+<svg class="logo-mark" viewBox="0 0 52 52" role="img" aria-label="CodeLens AI">
+  <rect x="1" y="1" width="50" height="50" rx="15" fill="#142D4E"/>
+  <path d="m17 16-8 10 8 10m7-20-5 20" fill="none" stroke="#72D6C8"
+        stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="34" cy="21" r="9" fill="#F4F7FA" stroke="#147D75" stroke-width="2.8"/>
+  <path d="m40.5 27.5 6 6" fill="none" stroke="#72D6C8"
+        stroke-width="3.2" stroke-linecap="round"/>
+</svg>
+"""
 
-# ------------------------------------------------------------------
-# 2. Fonctions utiles
-# ------------------------------------------------------------------
-def lancer_tests(nom_code, code, nom_test, code_test):
-    """Copie le code et ses tests dans un dossier temporaire, puis lance pytest."""
-    if not nom_test.startswith("test_"):
-        nom_test = "test_" + nom_test
-    with tempfile.TemporaryDirectory() as dossier:
-        with open(os.path.join(dossier, nom_code), "w", encoding="utf-8") as f:
-            f.write(code)
-        with open(os.path.join(dossier, nom_test), "w", encoding="utf-8") as f:
-            f.write(code_test)
-        try:
-            resultat = subprocess.run(
-                [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"],
-                cwd=dossier, capture_output=True, text=True, timeout=60,
-            )
-            return (resultat.stdout + resultat.stderr)[-5000:]
-        except subprocess.TimeoutExpired:
-            return "Les tests ont dépassé le temps limite (60 secondes)."
+st.markdown("""
+<style>
+:root {--navy:#142D4E; --teal:#147D75; --canvas:#F4F7FA; --white:#FFFFFF;
+       --muted:#64748B; --border:#E2E8F0;
+       --evidence-mark:#FEF3C7; --evidence-mark-text:#78350F;}
+html, body, [class*="css"] {font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;}
+[data-testid="stAppViewContainer"] {background:var(--white);}
+[data-testid="stHeader"] {background:transparent;}
+.block-container {max-width:1200px; padding:2rem 2rem 1rem;}
+[data-testid="stMainBlockContainer"] {padding-bottom:12rem !important;}
+[data-testid="stSidebar"] {background:var(--canvas); border-right:1px solid var(--border);}
+[data-testid="stSidebarUserContent"] {padding-top:1rem;}
+[data-testid="stSidebar"] [data-testid="stButton"] button {border-radius:10px;}
+[data-testid="stBaseButton-primary"] {background:var(--teal); border-color:var(--teal);}
+[data-testid="stBaseButton-primary"]:hover {background:#116B64; border-color:#116B64;}
+.logo-agent {display:flex; align-items:center; gap:13px; margin:-.15rem 0 .85rem; color:var(--navy);}
+.logo-mark {width:54px; height:54px; flex:none;}
+.logo-agent strong {display:block; font-size:1.42rem; line-height:1.1; letter-spacing:-.025em;}
+.logo-agent small {display:block; margin-top:5px; color:var(--muted); font-size:.78rem; font-weight:450;}
+.sidebar-section {display:block; box-sizing:border-box; margin:0; padding:.55rem 0 .6rem;
+                  min-height:1.2rem; color:var(--muted); font-size:.72rem; line-height:1.3;
+                  font-weight:700; letter-spacing:.08em; text-transform:uppercase;}
+.empty-state {max-width:780px; margin:8vh auto 0; text-align:center;}
+.empty-state h1 {color:var(--navy); font-size:2.55rem; letter-spacing:-.045em; font-weight:720;}
+.empty-state p {color:var(--muted); font-size:1.05rem; line-height:1.65;}
+.home-cards {max-width:760px; margin:2rem auto 0;}
+[class*="st-key-home-code-card"], [class*="st-key-home-pr-card"] {
+    min-height:150px; padding:1rem 1rem .75rem; border:1px solid var(--border);
+    border-radius:16px; background:#fff; transition:border-color .15s, box-shadow .15s;
+}
+[class*="st-key-home-code-card"]:hover, [class*="st-key-home-pr-card"]:hover {
+    border-color:#B8D7D3; box-shadow:0 4px 16px #142D4E0A;
+}
+[class*="st-key-home-code-card"] [data-testid="stButton"] button,
+[class*="st-key-home-pr-card"] [data-testid="stButton"] button {
+    min-height:2.8rem; justify-content:flex-start; border:0; background:transparent;
+    color:var(--navy); font-weight:650; padding:.4rem .2rem;
+}
+[class*="st-key-home-code-card"] [data-testid="stButton"] button:hover,
+[class*="st-key-home-pr-card"] [data-testid="stButton"] button:hover {background:#F1F7F6;}
+[class*="st-key-home-code-card"] [data-testid="stMarkdownContainer"] p,
+[class*="st-key-home-pr-card"] [data-testid="stMarkdownContainer"] p {
+    color:var(--muted); font-size:.88rem; line-height:1.5;
+}
+[data-testid="stChatInput"] {max-width:900px; margin:0 auto;}
+[data-testid="stChatInput"] textarea {min-height:58px; border-radius:14px !important;}
+[data-testid="stChatInput"] > div {border:1px solid #D7E0E8; border-radius:16px;
+    box-shadow:0 3px 12px #142D4E0A; background:#fff;}
+[data-testid="stChatInput"] > div:focus-within {border-color:var(--teal);
+    box-shadow:0 0 0 1px var(--teal), 0 3px 12px #142D4E0A;}
+.composer-hint {max-width:900px; margin:.2rem auto 0; color:var(--muted); font-size:.74rem; text-align:center;}
+.titre-conversation {color:var(--navy); font-size:1.05rem; font-weight:680; margin:0 0 .25rem;}
+.infos {color:var(--muted); font-size:.82rem;}
+[data-testid="stChatMessage"] {border:0; padding:.7rem 0;}
+[data-testid="stChatMessage"] [data-testid="stMarkdown"] {line-height:1.65;}
+[data-testid="stChatMessage"] [data-testid="stCode"] {border-radius:12px;}
+[data-testid="stChatMessage"] [data-testid="stChatMessageContent"] {border-radius:16px;}
+[class*="st-key-code-status-"] {border:0 !important; background:transparent !important; padding:0 !important;}
+[class*="st-key-finding-card-"] {
+    margin:1.5rem 0 1.75rem; padding:0 !important; border:0 !important;
+    border-radius:0 !important; background:transparent !important;
+}
+[class*="st-key-user-bubble"] [data-testid="stChatMessage"] {
+    background:#F4F7FA; border:1px solid var(--border); border-radius:16px;
+    padding:.55rem .75rem; margin-left:auto;
+}
+[class*="st-key-history-item"] {
+    box-sizing:border-box; margin:.04rem 0; padding:.06rem .14rem .02rem;
+    background:#fff; border:1px solid var(--border); border-radius:12px;
+    transition:border-color .15s, box-shadow .15s;
+}
+[class*="st-key-history-item"]:hover {
+    border-color:#CBD5E1; box-shadow:0 2px 8px #142D4E0A;
+}
+[class*="st-key-history-item"] [data-testid="stColumn"] > [data-testid="stVerticalBlock"] {
+    gap:.08rem !important;
+}
+[class*="st-key-history-item"] [data-testid="stPopover"] > button {
+    min-width:1.85rem; width:1.85rem; height:1.85rem; min-height:1.85rem;
+    border:0; color:var(--muted); background:transparent; border-radius:8px; padding:0;
+}
+[class*="st-key-history-item"] [data-testid="stHorizontalBlock"] {flex-wrap:nowrap !important;}
+[class*="st-key-history-item"] [data-testid="stColumn"]:first-child {
+    flex:1 1 0% !important; width:0 !important; min-width:0 !important;}
+[class*="st-key-history-item"] [data-testid="stColumn"]:last-child {
+    flex:0 0 34px !important; width:34px !important; min-width:34px !important;}
+[class*="st-key-history-item"] [data-testid="stPopover"] button:hover {background:#E7EEF3; color:var(--teal);}
+[data-testid="stPopoverBody"] {width:176px !important; min-width:176px !important;
+    padding:.35rem !important; border-radius:13px !important; box-shadow:0 8px 22px #142D4E18 !important;}
+[data-testid="stPopoverBody"] [data-testid="stButton"] {width:100%;}
+[data-testid="stPopoverBody"] [data-testid="stButton"] button {width:100%; min-height:1.95rem;
+    justify-content:flex-start; border:0; padding:.35rem .55rem; white-space:nowrap; font-size:.88rem;}
+[class*="st-key-history-item"] [data-testid="stButton"] button {justify-content:flex-start;
+    text-align:left; white-space:normal; overflow-wrap:anywhere; line-height:1.24;
+    height:auto; border:0; min-height:1.65rem; padding:.16rem .42rem;}
+[class*="st-key-history-item"] [data-testid="stButton"] button[kind="tertiary"] {
+    color:var(--navy); background:transparent;}
+[class*="st-key-history-item"] [data-testid="stCaptionContainer"] p {
+    margin:-.12rem .42rem .04rem; color:var(--muted); font-size:.68rem; line-height:1.12;}
+.st-key-history-list {
+    max-height:min(48vh, 480px); overflow-y:auto; overflow-x:hidden;
+    gap:.14rem !important; overscroll-behavior:contain;
+    padding-right:.18rem; scrollbar-width:thin; scrollbar-color:#AAB8C8 transparent;
+}
+.st-key-history-list::-webkit-scrollbar {width:6px;}
+.st-key-history-list::-webkit-scrollbar-thumb {background:#AAB8C8; border-radius:8px;}
+.sidebar-section:not(:first-child) {margin-top:.55rem;}
+.sidebar-section {margin-bottom:.28rem;}
+[class*="st-key-code-block-"] {position:relative;}
+[class*="st-key-code-block-"] [data-testid="stCode"] pre {
+    padding-right:3rem !important;
+}
+[class*="st-key-code-block-"] [data-testid="stCodeBlock"] {
+    position:relative;
+}
+[class*="st-key-code-block-"] [data-testid="stCodeBlock"] button[aria-label="Copy to clipboard"],
+[class*="st-key-code-block-"] [data-testid="stCode"] button[aria-label="Copy to clipboard"] {
+    position:absolute !important;
+    top:.45rem !important;
+    right:.45rem !important;
+    z-index:4;
+    width:2.15rem !important;
+    height:2.15rem !important;
+    min-height:2.15rem !important;
+    opacity:0;
+    transition:opacity .15s ease;
+}
+[class*="st-key-code-block-"]:hover [data-testid="stCodeBlock"] button[aria-label="Copy to clipboard"],
+[class*="st-key-code-block-"]:hover [data-testid="stCode"] button[aria-label="Copy to clipboard"],
+[class*="st-key-code-block-"]:focus-within [data-testid="stCodeBlock"] button[aria-label="Copy to clipboard"],
+[class*="st-key-code-block-"]:focus-within [data-testid="stCode"] button[aria-label="Copy to clipboard"] {
+    opacity:1;
+}
+[class*="st-key-code-actions-"] {
+    position:absolute !important; top:.4rem; right:.45rem; bottom:auto; z-index:3;
+    width:max-content; opacity:0; pointer-events:none; transition:opacity .15s ease;
+}
+[class*="st-key-code-actions-"][class*="-modify"] {
+    position:absolute !important; top:.45rem; right:2.75rem; bottom:auto; z-index:5;
+    width:2.15rem; opacity:0; pointer-events:none;
+}
+[class*="st-key-code-block-"]:hover [class*="st-key-code-actions-"][class*="-modify"],
+[class*="st-key-code-block-"]:focus-within [class*="st-key-code-actions-"][class*="-modify"] {
+    opacity:1; pointer-events:auto;
+}
+[class*="st-key-code-block-"]:hover [class*="st-key-code-actions-"],
+[class*="st-key-code-block-"]:focus-within [class*="st-key-code-actions-"] {
+    opacity:1; pointer-events:auto;
+}
+[class*="st-key-code-actions-"] [data-testid="stHorizontalBlock"] {
+    width:max-content !important; gap:.3rem !important; flex-wrap:nowrap !important;
+}
+[class*="st-key-code-actions-"] [data-testid="column"] {
+    flex:0 0 2.25rem !important; width:2.25rem !important; min-width:2.25rem !important;
+}
+[class*="st-key-code-actions-"] [data-testid="stButton"] button,
+.copy-control button {
+    display:flex; align-items:center; justify-content:center;
+    width:2.15rem !important; height:2.15rem; min-height:2.15rem !important;
+    padding:0 !important; border:1px solid var(--border); border-radius:9px;
+    background:var(--white); color:var(--muted); box-shadow:0 1px 4px #142D4E12;
+}
+[class*="st-key-code-actions-"] [data-testid="stButton"] button p {
+    position:absolute; width:1px; height:1px; padding:0; margin:-1px;
+    overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0;
+}
+[class*="st-key-code-actions-"] [data-testid="stButton"] button:hover,
+.copy-control button:hover {
+    color:var(--teal); border-color:#B8D7D3; background:var(--canvas);
+}
+.copy-control button svg {
+    width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.7;
+    stroke-linecap:round; stroke-linejoin:round;
+}
+.copy-control button:focus-visible,
+[class*="st-key-code-actions-"] button:focus-visible {
+    outline:2px solid var(--teal); outline-offset:2px;
+}
+.evidence-meta {display:flex; align-items:center; flex-wrap:wrap; gap:.35rem .75rem;
+    margin:.2rem 0 .55rem; color:var(--muted); font-size:.82rem;}
+.evidence-meta strong {color:var(--navy); font-weight:650;}
+.evidence-trigger {margin:.2rem 0 .45rem; color:var(--muted); font-size:.82rem;}
+.evidence-trigger mark {background:var(--evidence-mark); color:var(--evidence-mark-text);
+    border-radius:3px; padding:.08rem .22rem; font-family:ui-monospace, SFMono-Regular, Consolas, monospace;}
+.st-key-theme-toggle {display:flex; justify-content:flex-end; margin-top:.25rem;}
+.st-key-theme-toggle button {
+    width:2.5rem; height:2.5rem; min-height:2.5rem; padding:0;
+    justify-content:center; border-radius:50%;
+}
+[class*="st-key-history-item"] [data-testid="stButton"] button[kind="primary"] {
+    background:var(--teal) !important; color:#fff !important; font-weight:650;}
+[class*="st-key-history-item"] [data-testid="stButton"] button[kind="primary"]:hover {
+    background:#116B64 !important;}
+[data-testid="stExpander"] {border:1px solid var(--border); border-radius:12px; background:#fff;}
+[data-testid="stDownloadButton"] button {background:transparent; border:0; color:var(--muted);
+    font-size:.82rem; padding:.35rem .6rem;}
+[data-testid="stDownloadButton"] button:hover {background:#F1F5F9; color:var(--navy);}
+div[class*="st-key-message-actions"] [data-testid="stButton"] button {
+    background:#fff; border:1px solid var(--border); border-radius:9px; color:var(--muted);
+    font-size:.82rem; padding:.35rem .6rem; min-height:2.25rem;}
+div[class*="st-key-message-actions"] [data-testid="stButton"] button:hover {
+    background:#EFF7F6; border-color:#B8D7D3; color:var(--teal);}
+div[class*="st-key-edition-zone"] [data-testid="stButton"] button {
+    min-height:2.25rem; border-radius:10px; white-space:nowrap;}
+.pr-header {padding:1.25rem 1.4rem; border:1px solid var(--border); border-radius:16px;
+    background:#fff; margin:.75rem 0 1.5rem;}
+.pr-header h2 {color:var(--navy); font-size:1.35rem; margin:.2rem 0 .65rem;}
+.pr-meta {color:var(--muted); font-size:.88rem; line-height:1.7;}
+.pr-file-title {color:var(--navy); font-weight:620;}
+[class*="st-key-pr-form"] {max-width:720px; margin:2rem auto; padding:1.5rem;
+    background:#fff; border:1px solid var(--border); border-radius:18px;}
+@media (max-width: 700px) {
+    .block-container {padding:1.2rem .85rem .75rem;}
+    .empty-state {margin:4vh auto 0;}
+    .empty-state h1 {font-size:1.9rem;}
+    .empty-state p {font-size:.96rem;}
+    .home-cards {margin-top:.9rem;}
+    [class*="st-key-home-code-card"], [class*="st-key-home-pr-card"] {min-height:126px; padding:.7rem;}
+    .pr-form {padding:1rem;}
+    .composer-hint {font-size:.68rem;}
+}
+@media (hover: none) {
+    [class*="st-key-code-actions-"] {opacity:1; pointer-events:auto;}
+}
+@media (max-width: 420px) {
+    [class*="st-key-home-cards"] [data-testid="stHorizontalBlock"] {flex-direction:column;}
+    [class*="st-key-home-cards"] [data-testid="column"] {width:100%; flex:1 1 100%; min-width:0;}
+    [class*="st-key-home-code-card"], [class*="st-key-home-pr-card"] {min-height:100px;}
+    [class*="st-key-pr-form"] {padding:1rem;}
+}
+</style>
+""", unsafe_allow_html=True)
 
+# The URL query parameter persists the appearance choice across reloads and navigation.
+if "theme" not in st.session_state:
+    st.session_state.theme = "dark" if st.query_params.get("theme") == "dark" else "light"
+if st.session_state.theme == "dark":
+    st.markdown("""
+    <style>
+    :root {
+        color-scheme: dark;
+        --navy:#E2E8F0; --teal:#2DD4BF; --canvas:#111B2E; --white:#0B1220;
+        --muted:#A7B4C7; --border:#29384E;
+        --evidence-mark:#604C20; --evidence-mark-text:#FEF3C7;
+    }
+    [data-testid="stApp"], [data-testid="stAppViewContainer"], [data-testid="stMain"],
+    [data-testid="stBottom"], [data-testid="stBottomBlockContainer"] {
+        background:#0B1220 !important; color:#E2E8F0;
+    }
+    [data-testid="stSidebar"] {background:#111B2E !important; border-color:#29384E;}
+    [data-testid="stMarkdownContainer"], [data-testid="stMarkdownContainer"] p,
+    [data-testid="stChatMessage"], [data-testid="stCaptionContainer"] p,
+    [data-testid="stWidgetLabel"] p, label {color:#D7E0EC;}
+    [data-testid="stChatInput"] > div, [data-testid="stChatInput"] textarea,
+    [data-testid="stTextArea"] textarea, [data-testid="stTextInput"] input,
+    [data-testid="stSelectbox"] [role="combobox"] {
+        background:#111B2E !important; color:#E2E8F0 !important; border-color:#35465E !important;
+    }
+    [data-testid="stChatInput"] textarea::placeholder, textarea::placeholder,
+    input::placeholder {color:#91A0B5 !important;}
+    [data-testid="stExpander"], [class*="st-key-home-code-card"],
+    [class*="st-key-home-pr-card"], [class*="st-key-history-item"],
+    [class*="st-key-pr-form"], .pr-header,
+    [class*="st-key-user-bubble"] [data-testid="stChatMessage"] {
+        background:#111B2E !important; border-color:#29384E !important; color:#E2E8F0;
+    }
+    [data-testid="stPopoverBody"], [data-testid="stPopoverBody"] > div {
+        background:#162235 !important; border-color:#35465E !important; color:#E2E8F0;
+    }
+    [data-testid="stBaseButton-secondary"], [data-testid="stBaseButton-tertiary"],
+    [data-testid="stDownloadButton"] button,
+    div[class*="st-key-message-actions"] [data-testid="stButton"] button {
+        background:#162235 !important; border-color:#35465E !important; color:#D7E0EC !important;
+    }
+    [class*="st-key-code-actions-"] [data-testid="stButton"] button,
+    .copy-control button {
+        background:#162235 !important; border-color:#35465E !important; color:#D7E0EC !important;
+    }
+    [data-testid="stBaseButton-secondary"]:hover,
+    [data-testid="stBaseButton-tertiary"]:hover {background:#20334A !important;}
+    [class*="st-key-home-code-card"] [data-testid="stButton"] button,
+    [class*="st-key-home-pr-card"] [data-testid="stButton"] button {color:#E2E8F0;}
+    [class*="st-key-home-code-card"] [data-testid="stMarkdownContainer"] p,
+    [class*="st-key-home-pr-card"] [data-testid="stMarkdownContainer"] p {color:#A7B4C7;}
+    [data-testid="stCode"], pre, code {background:#101827 !important; color:#D7E0EC;}
+    .evidence-trigger {color:#A7B4C7;}
+    .empty-state h1, .titre-conversation, .pr-header h2, .pr-file-title {color:#E2E8F0;}
+    .empty-state p, .infos, .pr-meta, .composer-hint {color:#A7B4C7;}
+    [data-testid="stAlert"] {background:#162235; color:#E2E8F0;}
+    [data-testid="stHorizontalBlock"] hr {border-color:#29384E;}
+    .st-key-history-list {scrollbar-color:#52657E transparent;}
+    .st-key-history-list::-webkit-scrollbar-thumb {background:#52657E;}
+    </style>
+    """, unsafe_allow_html=True)
 
-def preparer_message(nom_code, code, nom_test, code_test):
-    """Met en forme le code (et les tests) pour Gemini."""
-    texte = f"### Fichier : {nom_code}\n```python\n{code}\n```"
-    if code_test:
-        texte += f"\n\n### Fichier de tests : {nom_test}\n```python\n{code_test}\n```"
-    return texte[:30000]
-
-
-def verdict_en_texte(nom_code, probabilite):
-    """Écrit le verdict du modèle sous la même forme que sur GitHub."""
-    if probabilite is None:
-        return "Modèle de détection non disponible (fichier du modèle introuvable)."
-    etat = "⚠️ potentiellement vulnérable" if probabilite >= SEUIL else "✅ aucune faille détectée"
-    return f"- `{nom_code}` : {etat} (probabilité de faille : {probabilite:.0%})"
-
-
-# ------------------------------------------------------------------
-# 3. En-tête de la page
-# ------------------------------------------------------------------
-st.title("🤖 Agent de revue de code")
-st.write(
-    "Collez ou déposez votre code Python. L'agent détecte les failles de sécurité, "
-    "propose des optimisations et commente les tests. **Il ne modifie jamais votre code** : "
-    "il propose des corrections que vous restez libre d'appliquer."
+INTRODUCTION_AVEC_CONSTATS = (
+    "Voici le bilan détaillé du code soumis, les constats à examiner et les corrections recommandées."
 )
-st.caption("Groupe 9 — Cerveau n°1 : modèle entraîné (Scikit-learn) · Cerveau n°2 : Gemini (API)")
-
-# ------------------------------------------------------------------
-# 4. Saisie du code
-# ------------------------------------------------------------------
-st.header("1. Votre code")
-onglet_coller, onglet_fichier = st.tabs(["✍️ Coller le code", "📁 Déposer un fichier"])
-
-with onglet_coller:
-    nom_colle = st.text_input("Nom du fichier", value="mon_code.py")
-    code_colle = st.text_area("Code Python", height=300, placeholder="Collez votre code ici...")
-
-with onglet_fichier:
-    fichier = st.file_uploader("Fichier Python (.py)", type=["py"])
-
-# Le fichier déposé est prioritaire sur le code collé
-if fichier is not None:
-    nom_code = fichier.name
-    code = fichier.getvalue().decode("utf-8", errors="ignore")
-else:
-    nom_code = nom_colle.strip() or "mon_code.py"
-    if not nom_code.endswith(".py"):
-        nom_code += ".py"
-    code = code_colle
-
-st.header("2. Vos tests (facultatif)")
-fichier_test = st.file_uploader("Fichier de tests (ex. : test_calculs.py)", type=["py"], key="tests")
-executer = st.checkbox(
-    "Exécuter les tests avec pytest",
-    value=False,
-    help="Le code et les tests seront exécutés sur cet ordinateur : à utiliser uniquement avec du code de confiance.",
+INTRODUCTION_SANS_CONSTAT = (
+    "Voici le bilan détaillé du code soumis et les résultats des contrôles statiques effectués."
 )
 
-nom_test, code_test = "", ""
-if fichier_test is not None:
-    nom_test = fichier_test.name
-    code_test = fichier_test.getvalue().decode("utf-8", errors="ignore")
 
-# ------------------------------------------------------------------
-# 5. Analyse
-# ------------------------------------------------------------------
-st.header("3. Analyse")
-if st.button("🔍 Analyser le code", type="primary"):
-    if not code.strip():
-        st.warning("Veuillez coller du code ou déposer un fichier avant de lancer l'analyse.")
-        st.stop()
-    if "GEMINI_API_KEY" not in os.environ:
-        st.error("Clé Gemini introuvable : créez le fichier .streamlit/secrets.toml (voir le guide).")
-        st.stop()
+def nouvelle_conversation():
+    return {"id": None, "titre": "", "echanges": [], "epingle": False, "github": {}}
 
-    # --- Tests ---
-    if code_test and executer:
-        with st.spinner("Exécution des tests..."):
-            resultats_tests = lancer_tests(nom_code, code, nom_test, code_test)
-    elif code_test:
-        resultats_tests = "Tests fournis mais non exécutés : analyse le contenu des tests uniquement."
-    else:
-        resultats_tests = "Aucun test fourni par le développeur."
 
-    # --- Cerveau n°1 : notre modèle ---
-    probabilite = analyser_texte(code)
-    verdict = verdict_en_texte(nom_code, probabilite)
+def conversation_depuis_url():
+    identifiant = st.query_params.get("conversation")
+    if identifiant is None:
+        return nouvelle_conversation()
+    try:
+        conversation = historique.charger(int(identifiant))
+    except ValueError:
+        conversation = None
+    if conversation is None:
+        del st.query_params["conversation"]
+        return nouvelle_conversation()
+    return conversation
 
-    # --- Cerveau n°2 : Gemini ---
-    with st.spinner("Gemini analyse le code (environ 30 secondes)..."):
-        try:
-            revue = analyser_code(
-                preparer_message(nom_code, code, nom_test, code_test),
-                resultats_tests,
-                verdict,
-                source="soumis via l'interface web",
+
+# ------------------------------------------------------------------ état de la page
+if "conv" not in st.session_state:
+    st.session_state.conv = conversation_depuis_url()
+if "edition" not in st.session_state:
+    st.session_state.edition = None          # {"origine": rang} pendant une modification
+if "interface_mode" not in st.session_state:
+    st.session_state.interface_mode = "home"
+if "pr_error" not in st.session_state:
+    st.session_state.pr_error = None
+
+
+def demarrer_edition(rang):
+    """Ouvre l'édition directement à l'emplacement du message."""
+    st.session_state.edition = {"origine": rang}
+    st.session_state[f"texte_edition_{rang}"] = st.session_state.conv["echanges"][rang]["code"]
+    st.session_state.defiler = "edition"
+
+
+def annuler_edition():
+    st.session_state.edition = None
+
+
+def charger_conversation(identifiant):
+    conversation = historique.charger(identifiant)
+    if conversation is None:
+        st.session_state.flash = "Cette conversation n'existe plus."
+        return
+    st.session_state.conv = conversation
+    st.query_params["conversation"] = str(identifiant)
+    st.session_state.edition = None
+    st.session_state.defiler = "composer"
+    st.session_state.interface_mode = "home"
+
+
+def racine_de(echanges, rang):
+    """Rang de la requête d'origine dont est issue une version (une version = une requête modifiée)."""
+    return echanges[rang].get("racine", rang)
+
+
+# ------------------------------------------------------------------ affichage du rapport
+def extraire_preuve_code(probleme, code_source=None):
+    """Retourne un extrait issu du code analysé et sa localisation sans exposer un secret."""
+    extrait = probleme.get("extrait")
+    extrait = extrait.strip() if isinstance(extrait, str) else ""
+    ligne = probleme.get("ligne")
+    if type(ligne) is not int or ligne < 1:
+        ligne = None
+
+    if probleme.get("categorie") == "secret_en_clair":
+        if code_source is not None and ligne and ligne <= len(code_source.splitlines()):
+            ligne_source = code_source.splitlines()[ligne - 1]
+            partie = probleme.get("partie_problematique")
+            masque = redacter_secret(ligne_source)
+            if partie and partie in ligne_source and "[valeur masquée]" in masque:
+                return masque, ligne, ligne, "[valeur masquée]"
+            return None, None, None, None
+        if "[valeur masquée]" not in extrait:
+            return None, None, None, None
+        fin = ligne + extrait.count("\n") if ligne else None
+        return extrait, ligne, fin, "[valeur masquée]"
+
+    if code_source is None:
+        if not extrait:
+            return None, None, None, None
+        fin = ligne + extrait.count("\n") if ligne else None
+        partie = probleme.get("partie_problematique")
+        return extrait, ligne, fin, partie if partie in extrait else None
+
+    lignes = code_source.splitlines()
+    if ligne and ligne <= len(lignes):
+        ligne_source = lignes[ligne - 1]
+        if not extrait:
+            partie = probleme.get("partie_problematique")
+            return ligne_source, ligne, ligne, partie if partie in ligne_source else None
+        if extrait in ligne_source:
+            partie = probleme.get("partie_problematique")
+            return ligne_source, ligne, ligne, partie if partie in ligne_source else None
+
+    if extrait:
+        debut = code_source.find(extrait)
+        if debut >= 0 and code_source.find(extrait, debut + 1) < 0:
+            ligne_debut = code_source.count("\n", 0, debut) + 1
+            ligne_fin = ligne_debut + extrait.count("\n")
+            if "\n" in extrait:
+                partie = probleme.get("partie_problematique")
+                return extrait, ligne_debut, ligne_fin, partie if partie in extrait else None
+            partie = probleme.get("partie_problematique")
+            ligne_source = lignes[ligne_debut - 1]
+            return ligne_source, ligne_debut, ligne_debut, partie if partie in ligne_source else None
+
+    return None, None, None, None
+
+
+def afficher_code_preuve(code, portion_surlignee, langage=None):
+    """Affiche la preuve source avec le contrôle Copier natif de Streamlit."""
+    st.code(code, language=langage)
+    if portion_surlignee:
+        st.markdown(
+            "<div class='evidence-trigger'>Élément déclencheur : "
+            f"<mark>{html.escape(portion_surlignee)}</mark></div>",
+            unsafe_allow_html=True,
+        )
+
+
+def afficher_rapport(r, cle, rang_a_modifier=None):
+    """Présente chaque constat avec une preuve reliée au code source."""
+    r = preparer_rapport_affichage(r, r.get("code_source"))
+    introduction = INTRODUCTION_AVEC_CONSTATS if r["problemes"] else INTRODUCTION_SANS_CONSTAT
+    st.markdown(introduction)
+    with st.container(key=f"code-status-{cle}"):
+        st.markdown("#### État du code")
+        if not r.get("analyse_complete", True):
+            st.warning("Cette analyse est partielle; les résultats ne couvrent pas nécessairement tout le code.")
+        st.markdown(r.get("resume") or "Aucun résumé fiable n'est disponible pour cette analyse.")
+        if r.get("points_positifs"):
+            st.markdown("**Points positifs observés**")
+            for point in r["points_positifs"]:
+                st.markdown(f"- {point}")
+        if r.get("structure"):
+            st.markdown("**Lecture structurelle du source**")
+            st.write(r["structure"])
+        for index, note in enumerate(r.get("notes_validation", []), start=1):
+            st.info(note["message"])
+            if note.get("correction"):
+                st.markdown("**Exemple pour compléter la validation :**")
+                afficher_bloc_code(
+                    note["correction"], f"validation-note-{cle}-{index}", "bash")
+            if note.get("correction_note"):
+                st.caption(note["correction_note"])
+        if not r.get("problemes"):
+            st.caption(
+                "L'absence de constat ne prouve pas l'absence de défauts; le rapport décrit uniquement "
+                "les contrôles statiques exécutés."
             )
-        except Exception as erreur:
-            st.error(f"Erreur lors de l'appel à Gemini : {erreur}")
-            st.stop()
 
-    # ------------------------------------------------------------------
-    # 6. Affichage des résultats
-    # ------------------------------------------------------------------
-    st.subheader("🧠 Cerveau n°1 : notre modèle de détection")
-    if probabilite is None:
-        st.info("Modèle de détection non disponible : entraînez-le d'abord (dossier modele/).")
-    else:
-        colonne1, colonne2 = st.columns([1, 3])
-        colonne1.metric("Probabilité de faille", f"{probabilite:.0%}")
-        with colonne2:
-            st.progress(probabilite)
-            if probabilite >= SEUIL:
-                st.error("⚠️ Le modèle considère ce code comme potentiellement vulnérable.")
+    for i, p in enumerate(r["problemes"], start=1):
+        with st.container(key=f"finding-card-{cle}-{i}"):
+            couleur = GRAVITE_COULEUR.get(p["gravite"], "#667085")
+            st.markdown(f"#### {i}. {p['titre']}")
+            st.markdown(
+                f"<span class='badge' style='background:{couleur}'>{p['gravite']}</span>",
+                unsafe_allow_html=True,
+            )
+
+            code_preuve, debut, fin, portion = extraire_preuve_code(
+                p, r.get("code_source"))
+            fichier = r.get("nom_fichier") or "Fichier source non précisé"
+            if debut and fin and fin != debut:
+                position = f"Lignes {debut}–{fin}"
+            elif debut:
+                position = f"Ligne {debut}"
             else:
-                st.success("✅ Le modèle ne détecte pas de faille.")
+                position = "Ligne exacte non déterminée"
+            meta = (
+                f"<div class='evidence-meta'><strong>Catégorie</strong>"
+                f"<span>{html.escape(categorie_libelle(p.get('categorie')))}</span>"
+                f"<strong>Fichier</strong><span>{html.escape(fichier)}</span>"
+                f"<strong>Position</strong><span>{html.escape(position)}</span></div>"
+            )
+            st.markdown(meta, unsafe_allow_html=True)
 
-    if code_test and executer:
-        with st.expander("🧪 Résultats bruts des tests (pytest)"):
-            st.code(resultats_tests, language="text")
+            source = p.get("source")
+            if source == "modele":
+                st.caption(
+                    "Signalement du classifieur local : hypothèse à vérifier, pas une vulnérabilité confirmée.")
+            elif p.get("categorie") == "retrait_decouvert_non_persistant":
+                st.caption(
+                    "Contrôle de cohérence métier local : la preuve montre un calcul de solde non persisté.")
+            elif p.get("categorie") == "controleur_ressource_incomplet":
+                st.caption(
+                    "Contrôle structurel local : il signale un squelette fonctionnel incomplet, "
+                    "pas une vulnérabilité de sécurité.")
+            else:
+                regle = p.get("regle")
+                origine = f"Règle locale {regle}" if regle else "Règle locale"
+                st.caption(
+                    f"{origine} : motif détecté; l'impact et l'exploitabilité dépendent du contexte.")
 
-    st.subheader("💬 Cerveau n°2 : analyse détaillée de Gemini")
-    st.markdown(revue)
+            if code_preuve is not None:
+                st.markdown("**Preuve dans le code analysé**")
+                with st.container(key=f"code-block-finding-{cle}-{i}-excerpt"):
+                    afficher_code_preuve(
+                        code_preuve, portion, r.get("code_langage") or None)
+                    if rang_a_modifier is not None:
+                        with st.container(key=f"code-actions-finding-{cle}-{i}-excerpt-modify"):
+                            st.button(
+                                "Modifier le code", key=f"code-edit-finding-{cle}-{i}-excerpt",
+                                icon=":material/edit:", type="secondary", width="content",
+                                help="Modifier ce message puis relancer l'analyse",
+                                on_click=demarrer_edition, args=(rang_a_modifier,),
+                            )
+                    if portion is None:
+                        st.caption("La partie exacte déclenchant le constat n'a pas pu être isolée.")
+            elif r.get("code_source") is not None:
+                st.warning("L'extrait fourni ne correspond pas au code original; la preuve n'est pas affichée.")
+            else:
+                st.warning("Aucun extrait source vérifiable n'est disponible pour ce constat.")
+            if p.get("categorie") == "secret_en_clair" and code_preuve is not None:
+                st.caption("La valeur littérale du secret est masquée dans le rapport.")
 
-    rapport = (
-        f"# Revue automatique de {nom_code}\n\n"
-        f"## Détection par notre modèle\n{verdict}\n\n"
-        f"## Analyse détaillée (Gemini)\n\n{revue}\n"
+            explication = p.get("probleme") or p.get("explication")
+            if explication:
+                st.markdown(f"**Pourquoi ce code est problématique :** {explication}")
+            if p.get("cause"):
+                st.markdown(f"**Cause technique :** {p['cause']}")
+            if p.get("risque"):
+                st.markdown(f"**Conséquence ou risque potentiel :** {p['risque']}")
+            solution = p.get("solution") or p.get("conseil")
+            if p.get("correction"):
+                st.markdown("**Code corrigé proposé**")
+                if solution:
+                    st.markdown(solution)
+                afficher_bloc_code(
+                    p["correction"], f"finding-{cle}-{i}-fix", r.get("code_langage") or None)
+            elif solution:
+                st.markdown(f"**Correction recommandée :** {solution}")
+            if p.get("correction_note"):
+                if p.get("correction"):
+                    st.caption(p["correction_note"])
+                else:
+                    st.caption(f"Bloc de code non fourni : {p['correction_note']}")
+
+    if r.get("optimisations"):
+        st.markdown("#### Optimisations possibles")
+        for i, o in enumerate(r["optimisations"], start=1):
+            ligne = f" (ligne {o['ligne']})" if o.get("ligne") else ""
+            st.markdown(f"- {o['description']}{ligne}")
+            if o.get("suggestion"):
+                afficher_bloc_code(
+                    o["suggestion"], f"optimization-{cle}-{i}", r["code_langage"] or None)
+
+    st.markdown("#### Bilan final")
+    st.markdown(bilan_final(r))
+
+
+def afficher_bouton_copier(code, cle, selecteur=None):
+    if selecteur:
+        contenu = (
+            "(() => { try { "
+            f"const field = window.parent.document.querySelector({json.dumps(selecteur)}); "
+            "return field ? field.value : null; "
+            "} catch (error) { return null; } })()"
+        )
+    else:
+        contenu = json.dumps(code, ensure_ascii=True)
+        for caractere, echappement in (("<", r"\u003c"), (">", r"\u003e"), ("&", r"\u0026")):
+            contenu = contenu.replace(caractere, echappement)
+    html_bouton = f"""
+    <div class="copy-control">
+    <button id="copier-{cle}" type="button" aria-label="Copier le code" title="Copier le code">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="8" y="8" width="12" height="12" rx="2"></rect>
+        <path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"></path>
+      </svg>
+    </button>
+    </div>
+    <style>
+      html, body {{margin:0; padding:0; background:transparent}}
+      .copy-control {{display:flex; align-items:center; justify-content:center}}
+      .copy-control button {{
+        box-sizing:border-box; display:flex; align-items:center; justify-content:center;
+        width:2.15rem; height:2.15rem; padding:0; cursor:pointer;
+        border:1px solid #E2E8F0; border-radius:9px;
+        background:#FFFFFF; color:#64748B; box-shadow:0 1px 4px #142D4E12;
+      }}
+      .copy-control button:hover {{color:#147D75; border-color:#B8D7D3; background:#F4F7FA}}
+      .copy-control button:focus-visible {{outline:2px solid #147D75; outline-offset:2px}}
+      .copy-control button svg {{
+        width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.7;
+        stroke-linecap:round; stroke-linejoin:round;
+      }}
+      .copy-control button.copy-control-dark {{
+        border-color:#35465E; background:#162235; color:#D7E0EC;
+      }}
+      .copy-control button.copy-control-dark:hover {{
+        border-color:#2DD4BF; background:#20334A; color:#2DD4BF;
+      }}
+    </style>
+    <script>
+      (() => {{
+      const getCodeToCopy = () => {contenu};
+      const button = document.getElementById("copier-{cle}");
+      try {{
+        const root = window.parent.document.documentElement;
+        if (window.parent.getComputedStyle(root).colorScheme.includes("dark")) {{
+          button.classList.add("copy-control-dark");
+        }}
+      }} catch (error) {{
+        button.title = "Copier le code";
+      }}
+      button.addEventListener("click", async () => {{
+        try {{
+          const codeToCopy = getCodeToCopy();
+          if (codeToCopy === null) throw new Error("Code source indisponible");
+          await navigator.clipboard.writeText(codeToCopy);
+        }} catch (error) {{
+          const codeToCopy = getCodeToCopy();
+          if (codeToCopy === null) {{
+            button.setAttribute("aria-label", "Copie impossible");
+            button.title = "Copie impossible";
+            return;
+          }}
+          const field = document.createElement("textarea");
+          field.value = codeToCopy;
+          field.style.position = "fixed";
+          field.style.opacity = "0";
+          document.body.appendChild(field);
+          field.select();
+          const copied = document.execCommand("copy");
+          field.remove();
+          if (!copied) {{
+            button.setAttribute("aria-label", "Copie impossible");
+            button.title = "Copie impossible";
+            return;
+          }}
+        }}
+        button.setAttribute("aria-label", "Code copié");
+        button.title = "Code copié";
+        setTimeout(() => {{
+          button.setAttribute("aria-label", "Copier le code");
+          button.title = "Copier le code";
+        }}, 1600);
+      }});
+      }})();
+    </script>
+    """
+    st.html(html_bouton, unsafe_allow_javascript=True)
+
+
+def afficher_bloc_code(
+    code, cle, langage=None, rang_a_modifier=None, position_preuve=None, texte_surligne=None,
+):
+    with st.container(key=f"code-block-{cle}"):
+        if position_preuve is not None:
+            afficher_code_preuve(code, texte_surligne, langage)
+            if rang_a_modifier is not None:
+                with st.container(key=f"code-actions-{cle}-modify"):
+                    st.button(
+                        "Modifier le code", key=f"code-edit-{cle}",
+                        icon=":material/edit:", type="secondary", width="content",
+                        help="Modifier ce message puis relancer l'analyse",
+                        on_click=demarrer_edition, args=(rang_a_modifier,),
+                    )
+        else:
+            st.code(code, language=langage)
+            if rang_a_modifier is not None:
+                with st.container(key=f"code-actions-{cle}-modify"):
+                    st.button(
+                        "Modifier le code", key=f"code-edit-{cle}",
+                        icon=":material/edit:", type="secondary", width="content",
+                        help="Modifier ce message puis relancer l'analyse",
+                        on_click=demarrer_edition, args=(rang_a_modifier,),
+                    )
+
+
+def afficher_revue_pull_request(revue):
+    pr_url = revue.get("url")
+    with st.container(border=True):
+        st.subheader(revue["titre"])
+        st.caption(f"{revue['depot']} · PR #{revue['numero']} · @{revue['auteur']} · {revue['etat']}")
+        st.markdown(f"**{revue['branche_base']}** ← **{revue['branche_tete']}**")
+        if pr_url:
+            st.link_button("Ouvrir sur GitHub", pr_url, icon=":material/open_in_new:")
+        if revue.get("description"):
+            with st.expander("Description de la Pull Request"):
+                st.write(revue["description"])
+
+    fichiers = revue.get("fichiers", [])
+    analyses = [f for f in fichiers if f.get("rapport")]
+    constats = sum(len(f["rapport"]["problemes"]) for f in analyses)
+    bilan = revue.get("bilan_fichiers") or {
+        "fichiers_declares": revue.get("fichiers_modifies", len(fichiers)),
+        "fichiers_recuperes": len(fichiers),
+        "fichiers_analyses": len(analyses),
+        "fichiers_ignores": sum(bool(f.get("motif_non_analyse")) for f in fichiers),
+        "fichiers_indisponibles": sum(bool(f.get("erreur")) for f in fichiers),
+        "fichiers_non_recuperes": 0,
+    }
+    st.caption(
+        "Couverture des fichiers : "
+        f"{bilan.get('fichiers_declares', len(fichiers))} modifiés · "
+        f"{bilan.get('fichiers_recuperes', len(fichiers))} récupérés · "
+        f"{bilan.get('fichiers_analyses', len(analyses))} analysés · "
+        f"{bilan.get('fichiers_ignores', 0)} ignorés · "
+        f"{bilan.get('fichiers_indisponibles', 0)} indisponibles · "
+        f"{bilan.get('fichiers_non_recuperes', 0)} non récupérés"
     )
-    st.download_button(
-        "📥 Télécharger le rapport (.md)",
-        data=rapport,
-        file_name=f"revue_{nom_code.replace('.py', '')}.md",
-        mime="text/markdown",
+    if revue.get("erreur"):
+        st.warning(revue["erreur"])
+        if bilan.get("fichiers_non_recuperes"):
+            st.warning(
+                f"{bilan['fichiers_non_recuperes']} fichier(s) n'ont pas pu être récupérés; "
+                "la revue est partielle.")
+    elif not fichiers and not bilan.get("fichiers_declares"):
+        st.info("Cette Pull Request ne contient aucun fichier modifié.")
+    elif not fichiers:
+        st.warning(
+            "Aucun fichier n'a été récupéré pour cette PR; les changements n'ont donc pas été analysés.")
+    else:
+        if constats:
+            st.markdown(
+                f"Des constats sont présentés pour **{len(analyses)}** fichier(s) analysé(s), "
+                f"sur **{bilan.get('fichiers_declares', len(fichiers))}** fichier(s) modifié(s).")
+        elif analyses:
+            st.markdown(
+                f"Aucun constat dans les contrôles exécutés sur **{len(analyses)}** "
+                "fichier(s) analysé(s).")
+        else:
+            st.info("Les changements et leurs différences sont affichés ci-dessous.")
+
+        fichiers_non_couverts = (
+            bilan.get("fichiers_ignores", 0)
+            + bilan.get("fichiers_indisponibles", 0)
+            + bilan.get("fichiers_non_recuperes", 0)
+        )
+        if fichiers_non_couverts:
+            st.warning(
+                f"Revue partielle : {fichiers_non_couverts} fichier(s) n'ont pas reçu "
+                "une analyse complète. Les raisons sont indiquées avec chaque fichier.")
+    if revue.get("note_couverture"):
+        st.warning(revue["note_couverture"])
+
+    st.markdown(f"#### Fichiers modifiés · {revue.get('fichiers_modifies', len(fichiers))}")
+    for index, fichier in enumerate(fichiers):
+        libelle = (f"{fichier['nom']} · +{fichier['ajouts']} −{fichier['suppressions']}"
+                   if fichier.get("statut") != "removed" else f"{fichier['nom']} · supprimé")
+        with st.expander(libelle, expanded=False):
+            st.caption(f"{fichier.get('statut', 'modifié')}")
+            if fichier.get("motif_non_analyse"):
+                st.caption(f"Non analysé : {fichier['motif_non_analyse']}")
+            elif not fichier.get("langage") and not fichier.get("motif_non_analyse"):
+                st.caption("Type de fichier non pris en charge pour l'analyse automatique.")
+            if fichier.get("diff"):
+                st.markdown("**Diff de la Pull Request**")
+                afficher_bloc_code(fichier["diff"], f"pr-diff-{index}", "diff")
+            else:
+                st.caption("Aucune différence textuelle disponible pour ce fichier.")
+            if fichier.get("rapport"):
+                st.markdown("**Analyse du fichier**")
+                afficher_rapport(fichier["rapport"], f"pr-{index}")
+                base = os.path.splitext(fichier["nom"])[0].replace("/", "_")
+                st.download_button(
+                    "Exporter l'analyse en PDF", data=generer_pdf(fichier["rapport"]),
+                    file_name=f"revue_{base}.pdf", mime="application/pdf",
+                    key=f"pr-pdf-{index}", icon=":material/download:",
+                )
+            elif fichier.get("erreur"):
+                st.warning(fichier["erreur"])
+            elif not fichier.get("langage"):
+                st.caption("Ce type de fichier est présenté pour référence, sans analyse automatique.")
+
+
+def afficher_formulaire_pull_request():
+    if st.button("Retour à l'accueil", type="tertiary", icon=":material/arrow_back:"):
+        st.session_state.interface_mode = "home"
+        st.session_state.pr_error = None
+        st.rerun()
+    with st.container(key="pr-form", border=True):
+        st.markdown("### Analyser une Pull Request GitHub")
+        st.markdown("Collez son URL complète ou indiquez `proprietaire/depot#numero`.")
+        st.caption("Les dépôts publics sont accessibles sans jeton; un jeton est nécessaire pour les dépôts privés.")
+        with st.form("github-pr-form", clear_on_submit=False):
+            reference = st.text_input(
+                "URL ou référence de la Pull Request",
+                placeholder="https://github.com/proprietaire/depot/pull/42",
+            )
+            lancer = st.form_submit_button(
+                "Analyser la Pull Request", type="primary", icon=":material/merge_type:",
+                width="stretch",
+            )
+    if st.session_state.pr_error:
+        st.error(st.session_state.pr_error)
+    if lancer:
+        if not reference.strip():
+            st.session_state.pr_error = "Renseignez l'URL de la Pull Request ou depot#numero."
+            st.rerun()
+        try:
+            with st.status("Préparation de l'analyse…", expanded=True) as statut:
+                revue = examiner_pull_request(
+                    reference, etape=lambda message: statut.update(label=message, expanded=True))
+                statut.update(label="Analyse terminée", state="complete", expanded=False)
+        except (ValueError, requests.RequestException) as erreur:
+            st.session_state.pr_error = f"Impossible de charger cette Pull Request : {erreur}"
+            st.rerun()
+        conversation = nouvelle_conversation()
+        conversation["titre"] = historique.generer_titre(
+            pr_numero=revue["numero"], pr_titre=revue.get("titre"))
+        conversation["github"] = {"pr_review": revue}
+        conversation["id"] = historique.enregistrer(conversation)
+        st.session_state.conv = conversation
+        st.query_params["conversation"] = str(conversation["id"])
+        st.session_state.interface_mode = "home"
+        st.session_state.pr_error = None
+        st.rerun()
+
+
+def afficher_echange(echange, rang, echanges):
+    racine = racine_de(echanges, rang)
+    gauche, droite = st.columns([1, 3], gap="small")
+    with droite:
+        with st.container(key=f"user-bubble-{rang}", border=True):
+            with st.chat_message("user"):
+                if echange.get("version", 1) > 1:
+                    st.markdown(f"<span class='version'>Version {echange['version']} · "
+                                f"mise à jour de la requête {racine + 1}</span>", unsafe_allow_html=True)
+                edition_active = (st.session_state.edition is not None
+                                  and st.session_state.edition["origine"] == rang)
+                if edition_active:
+                    with st.container(key=f"edition-zone-{rang}"):
+                        with st.form(key=f"edit-form-{rang}", clear_on_submit=False):
+                            with st.container(key=f"code-block-editor-{rang}"):
+                                code_modifie = st.text_area(
+                                    "Code", key=f"texte_edition_{rang}", height=220,
+                                    placeholder="Modifiez directement votre code ici…",
+                                    label_visibility="collapsed",
+                                )
+                                with st.container(key=f"code-actions-editor-{rang}"):
+                                    afficher_bouton_copier(
+                                        code_modifie, f"editor-{rang}",
+                                    )
+                            actions = st.columns([5, 1, 1], vertical_alignment="center")
+                            annuler = actions[1].form_submit_button(
+                                "Annuler", type="tertiary", width="stretch")
+                            envoyer = actions[2].form_submit_button(
+                                "Envoyer", type="primary", icon=":material/arrow_upward:",
+                                width="stretch",
+                            )
+                        if annuler:
+                            annuler_edition()
+                            st.rerun()
+                        if envoyer:
+                            traiter_envoi(
+                                code_modifie, echange["nom_fichier"], origine=rang,
+                                langage=echange["code_langage"],
+                            )
+                else:
+                    entete_code = f"{echange['nom_fichier']} · {echange['nb_lignes']} lignes"
+                    with st.expander(entete_code, expanded=False):
+                        afficher_bloc_code(
+                            echange["code"], f"source-{rang}", echange["code_langage"] or None,
+                            rang_a_modifier=rang,
+                        )
+    assistant_col, droite_vide = st.columns([7, 1], gap="small")
+    with assistant_col:
+        with st.chat_message("assistant"):
+            if echange.get("erreur"):
+                st.error(echange["erreur"])
+                if echange.get("langage_a_choisir"):
+                    choix = st.selectbox(
+                        "Sélectionnez le langage à analyser",
+                        options=list(LANGAGES),
+                        format_func=lambda code: LANGAGES[code].nom,
+                        key=f"language-choice-{rang}",
+                    )
+                    if st.button(
+                        "Analyser avec ce langage", key=f"analyser-langage-{rang}",
+                        type="primary", icon=":material/arrow_upward:",
+                    ):
+                        traiter_envoi(
+                            echange["code"], echange["nom_fichier"],
+                            origine=rang, langage=choix,
+                        )
+            else:
+                afficher_rapport(
+                    dict(echange["rapport"], code_source=echange["code"]),
+                    rang,
+                    rang_a_modifier=rang,
+                )
+                base = os.path.splitext(echange["nom_fichier"])[0]
+                with st.container(key=f"message-actions-assistant-{rang}"):
+                    st.download_button(
+                        "Exporter en PDF",
+                        data=generer_pdf(dict(echange["rapport"], code_source=echange["code"])),
+                        file_name=f"revue_{base}.pdf",
+                        mime="application/pdf",
+                        key=f"pdf_{rang}",
+                        icon=":material/download:",
+                        width="content",
+                    )
+
+
+def ajouter_echange(echange):
+    conv = st.session_state.conv
+    conv["echanges"].append(echange)
+    if not conv["titre"]:
+        conv["titre"] = historique.generer_titre(
+            code=echange.get("code", ""),
+            nom_fichier=echange.get("nom_fichier", ""),
+            langage=echange.get("code_langage", ""),
+            problemes=(echange.get("rapport") or {}).get("problemes"),
+        )
+    conv["id"] = historique.enregistrer(conv)
+    st.query_params["conversation"] = str(conv["id"])
+
+
+def traiter_envoi(code, nom_importe, origine=None, langage=None):
+    """Affiche la requête, puis l'indicateur d'analyse à l'endroit où arrivera la réponse."""
+    conv = st.session_state.conv
+    echanges = conv["echanges"]
+    rang = origine if origine is not None else len(echanges)
+    if origine is not None and not nom_importe:
+        nom_importe = echanges[origine]["nom_fichier"]
+    nb_lignes = len(code.splitlines())
+    st.session_state.edition = None
+    if origine is None:
+        _, user_col = st.columns([1, 3], gap="small")
+        with user_col:
+            with st.container(key="pending-user-code", border=True):
+                with st.chat_message("user"):
+                    st.code(code, language=None)
+    defiler_vers_le_bas()
+    assistant_col, _ = st.columns([7, 1], gap="small")
+    with assistant_col:
+        with st.chat_message("assistant"):
+            libelle = "La version modifiée" if origine is not None else "Votre code"
+            with st.status("Préparation de l'analyse...", expanded=True) as statut:
+                try:
+                    rapport = analyser(code, nom_fichier=nom_importe or None, langage=langage,
+                                       etape=lambda m: statut.update(
+                                           label=ETIQUETTES_ANALYSE.get(m, m)))
+                    echange = {"date": rapport["date"], "code": code, "nom_fichier": rapport["nom_fichier"],
+                               "langage": rapport["langage"], "code_langage": rapport["code_langage"],
+                               "nb_lignes": rapport["nb_lignes"], "rapport": rapport, "erreur": None}
+                except ErreurAnalyse as erreur:
+                    echange = _echange_erreur(code, nb_lignes, str(erreur), nom_importe or "code")
+                    echange["langage_a_choisir"] = isinstance(erreur, LangageNonReconnu)
+                except Exception as erreur:   # erreur inattendue : message simple
+                    echange = _echange_erreur(
+                        code, nb_lignes, f"Une erreur inattendue est survenue : {erreur}", nom_importe or "code")
+                statut.update(label="Analyse terminée", state="complete", expanded=False)
+
+    if origine is None:
+        echange.update({"origine": None, "racine": rang, "version": 1})
+        ajouter_echange(echange)
+    else:
+        precedent = echanges[origine]
+        archive = {k: v for k, v in precedent.items() if k != "versions"}
+        echange.update({
+            "origine": precedent.get("origine"),
+            "racine": racine_de(echanges, origine),
+            "version": precedent.get("version", 1) + 1,
+            "versions": [*precedent.get("versions", []), archive],
+        })
+        echanges[origine] = echange
+        conv["id"] = historique.enregistrer(conv)
+        st.query_params["conversation"] = str(conv["id"])
+    st.session_state.flash = "Analyse terminée."
+    st.session_state.defiler = "resultat" if echange.get("langage_a_choisir") else "composer"
+    st.rerun()   # la réponse s'affiche à sa place, avec les échanges précédents
+
+
+def _echange_erreur(code, nb_lignes, message, nom_fichier="code"):
+    from datetime import datetime
+    return {"date": datetime.now().strftime("%d/%m/%Y %H:%M"), "code": code, "nom_fichier": nom_fichier,
+            "langage": "", "code_langage": "", "nb_lignes": nb_lignes, "rapport": None, "erreur": message}
+
+
+DEFILEMENT_JS = """
+<script>
+const target = "__TARGET__";
+function defiler() {
+  try {
+    const doc = window.parent.document;
+    const main = doc.querySelector('[data-testid="stMain"]');
+    const edition = doc.querySelector('[class*="st-key-edition-zone"]');
+    const composer = doc.querySelector('[data-testid="stChatInput"]');
+    const messages = doc.querySelectorAll('[data-testid="stChatMessage"]');
+    const dernierMessage = messages.length ? messages[messages.length - 1] : null;
+    const destination = target === "edition" ? edition :
+      (target === "composer" ? composer : dernierMessage);
+    if (destination) destination.scrollIntoView({behavior: "smooth", block: "end"});
+    if (main && target !== "edition") main.scrollTo({top: main.scrollHeight, behavior: "smooth"});
+    if (target === "composer" && composer) {
+      const zone = composer.querySelector("textarea");
+      if (zone && !zone.disabled) zone.focus({preventScroll: true});
+    }
+    if (target === "edition" && edition) {
+      const zone = edition.querySelector("textarea");
+      if (zone) zone.focus({preventScroll: true});
+    }
+  } catch (e) {}
+}
+setTimeout(defiler, 80);
+setTimeout(defiler, 300);
+setTimeout(defiler, 700);
+</script>
+"""
+
+
+def defiler_vers_le_bas(cible="resultat"):
+    """Amène l'écran au dernier résultat, au formulaire d'édition ou à la zone de saisie."""
+    html = DEFILEMENT_JS.replace("__TARGET__", cible)
+    st.iframe(html, height=1)
+
+
+def afficher_ligne_historique(conversation, actif):
+    identifiant = conversation["id"]
+    titre_affiche = conversation["titre"]
+    if titre_affiche.startswith("Analyse ") and " — " in titre_affiche:
+        titre_affiche = titre_affiche.removeprefix("Analyse ")
+    with st.container(key=f"history-item-{identifiant}"):
+        ouvrir, actions = st.columns([1, 0.36], gap="small", vertical_alignment="top")
+        with ouvrir:
+            if st.button(
+                titre_affiche, key=f"history-open-{identifiant}",
+                icon=":material/merge_type:" if conversation.get("est_pr") else ":material/code:",
+                type="primary" if actif else "tertiary",
+                help=f"{conversation['date']} · {conversation['nb']} requête(s)",
+                width="stretch", wrap=True,
+            ):
+                charger_conversation(identifiant)
+                st.rerun()
+            date_activite = historique.date_lisible(conversation)
+            if date_activite:
+                st.caption(date_activite)
+        with actions:
+            with st.popover(
+                "", key=f"history-menu-{identifiant}", icon=":material/more_vert:",
+                type="tertiary", help="Actions de la conversation",
+            ):
+                action = st.session_state.get("action_historique")
+                action_en_cours = action and action.get("id") == identifiant
+                if action_en_cours and action.get("type") == "renommer":
+                    with st.form(f"rename-conversation-{identifiant}"):
+                        nouveau_titre = st.text_input(
+                            "Titre", value=conversation["titre"], max_chars=90,
+                            key=f"history-title-input-{identifiant}",
+                            placeholder="Ex. Revue de l'authentification PHP",
+                        )
+                        sauvegarder = st.form_submit_button(
+                            "Enregistrer", type="primary", width="stretch")
+                        annuler = st.form_submit_button("Annuler", width="stretch")
+                    if sauvegarder:
+                        valeur = nouveau_titre.strip()
+                        nom_technique = (
+                            re.fullmatch(
+                                r"[\w.-]+\.(?:py|js|mjs|cjs|java|php|c|h|cpp|cc|cxx|hpp)",
+                                valeur, flags=re.IGNORECASE)
+                            or re.fullmatch(r"[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+", valeur)
+                        )
+                        if not valeur:
+                            st.error("Le titre ne peut pas être vide.")
+                        elif nom_technique:
+                            st.error("Choisissez un titre descriptif plutôt qu'un nom de fichier ou de fonction.")
+                        elif historique.renommer(identifiant, valeur):
+                            if st.session_state.conv.get("id") == identifiant:
+                                st.session_state.conv["titre"] = valeur
+                                st.session_state.conv["titre_personnalise"] = True
+                            st.session_state.pop("action_historique", None)
+                            st.session_state.flash = "Titre mis à jour."
+                            st.rerun()
+                        else:
+                            st.error("Cette conversation n'existe plus.")
+                    if annuler:
+                        st.session_state.pop("action_historique", None)
+                        st.rerun()
+                elif action_en_cours and action.get("type") == "supprimer":
+                    st.caption(
+                        f"Supprimer « {conversation['titre']} » ? Les codes et rapports associés seront aussi supprimés.")
+                    if st.button("Confirmer la suppression", key=f"history-confirm-delete-{identifiant}",
+                                 type="primary", width="stretch"):
+                        historique.supprimer(identifiant)
+                        st.session_state.pop("action_historique", None)
+                        if st.session_state.conv.get("id") == identifiant:
+                            st.session_state.conv = nouvelle_conversation()
+                            st.session_state.edition = None
+                            st.query_params.pop("conversation", None)
+                        st.session_state.flash = "Conversation supprimée."
+                        st.rerun()
+                    if st.button("Annuler", key=f"history-cancel-delete-{identifiant}",
+                                 width="stretch"):
+                        st.session_state.pop("action_historique", None)
+                        st.rerun()
+                else:
+                    if st.button("Renommer", key=f"history-rename-{identifiant}",
+                                 icon=":material/edit:", width="stretch"):
+                        st.session_state.action_historique = {
+                            "id": identifiant, "type": "renommer"}
+                        st.rerun()
+                    action_epingle = "Désépingler" if conversation["epingle"] else "Épingler"
+                    if st.button(action_epingle, key=f"history-pin-{identifiant}",
+                                 icon=":material/push_pin:", width="stretch"):
+                        historique.basculer_epingle(identifiant)
+                        st.rerun()
+                    if st.button("Supprimer", key=f"history-delete-{identifiant}",
+                                 icon=":material/delete:", type="tertiary", width="stretch"):
+                        st.session_state.action_historique = {
+                            "id": identifiant, "type": "supprimer"}
+                        st.rerun()
+
+
+def afficher_accueil():
+    if st.session_state.interface_mode == "code":
+        titre = "Collez votre code pour commencer"
+        description = "Le langage sera détecté automatiquement ; importez un fichier avec le bouton +."
+    else:
+        titre = "Que souhaitez-vous analyser ?"
+        description = ("Examinez votre code, détectez les vulnérabilités et améliorez sa qualité "
+                       "grâce à l'intelligence artificielle.")
+    st.markdown(
+        f'<div class="empty-state"><h1>{titre}</h1><p>{description}</p></div>',
+        unsafe_allow_html=True,
     )
+    if st.session_state.interface_mode != "home":
+        return
+    with st.container(key="home-cards"):
+        code_card, pr_card = st.columns(2, gap="medium")
+        with code_card:
+            with st.container(key="home-code-card", border=True):
+                if st.button(
+                    "Analyser du code", key="home-code", icon=":material/code:",
+                    type="secondary", width="stretch",
+                ):
+                    st.session_state.interface_mode = "code"
+                    st.session_state.defiler = "composer"
+                    st.rerun()
+                st.caption("Collez un extrait ou importez un fichier à examiner.")
+        with pr_card:
+            with st.container(key="home-pr-card", border=True):
+                if st.button(
+                    "Analyser une Pull Request GitHub", key="home-pr",
+                    icon=":material/merge_type:", type="secondary", width="stretch",
+                ):
+                    st.session_state.interface_mode = "pr"
+                    st.session_state.pr_error = None
+                    st.rerun()
+                st.caption("Consultez les changements et l'analyse des fichiers de la PR.")
+
+
+# ------------------------------------------------------------------ message de confirmation
+if st.session_state.get("flash"):
+    st.toast(st.session_state.pop("flash"))
+
+# ------------------------------------------------------------------ barre latérale : historique
+conv = st.session_state.conv
+with st.sidebar:
+    logo_col, theme_col = st.columns([1, 0.18], vertical_alignment="center")
+    with logo_col:
+        st.markdown(
+            f'<div class="logo-agent">{LOGO_SVG}<div><strong>CodeLens AI</strong>'
+            '<small>Intelligent Code Review</small></div></div>',
+            unsafe_allow_html=True,
+        )
+    theme_label = "Mode clair" if st.session_state.theme == "dark" else "Mode sombre"
+    theme_icon = ":material/light_mode:" if st.session_state.theme == "dark" else ":material/dark_mode:"
+    with theme_col:
+        if st.button("", key="theme-toggle", icon=theme_icon, help=theme_label, type="tertiary",
+                     width="content"):
+            st.session_state.theme = "light" if st.session_state.theme == "dark" else "dark"
+            st.query_params["theme"] = st.session_state.theme
+            st.rerun()
+    if st.button("Nouvelle conversation", type="primary", width="stretch", icon=":material/add:"):
+        st.session_state.conv = nouvelle_conversation()
+        st.query_params.pop("conversation", None)
+        st.session_state.edition = None
+        st.session_state.defiler = "composer"
+        st.session_state.interface_mode = "home"
+        st.session_state.pr_error = None
+        st.rerun()
+    if st.button(
+        "Analyser une Pull Request", key="sidebar-pr", type="secondary",
+        width="stretch", icon=":material/merge_type:",
+    ):
+        st.session_state.interface_mode = "pr"
+        st.session_state.pr_error = None
+        st.rerun()
+    conversations = historique.lister()
+    groupes = historique.grouper_conversations(conversations)
+    with st.container(key="history-list"):
+        if not conversations:
+            st.caption("Aucune conversation pour le moment.")
+        for nom_groupe, elements in groupes:
+            if not elements:
+                continue
+            st.markdown(f'<div class="sidebar-section">{nom_groupe}</div>', unsafe_allow_html=True)
+            for conversation in elements:
+                afficher_ligne_historique(conversation, conversation["id"] == conv.get("id"))
+
+# ------------------------------------------------------------------ contenu de la conversation
+echanges = conv["echanges"]
+limite_atteinte = len(echanges) >= MAX_REQUETES
+mode_pr = st.session_state.interface_mode == "pr"
+if mode_pr:
+    afficher_formulaire_pull_request()
+elif conv.get("github", {}).get("pr_review"):
+    afficher_revue_pull_request(conv["github"]["pr_review"])
+    for rang, echange in enumerate(echanges):
+        afficher_echange(echange, rang, echanges)
+elif echanges:
+    st.markdown(
+        f"<div class='titre-conversation'>{html.escape(conv['titre'])}</div>",
+        unsafe_allow_html=True,
+    )
+    st.markdown(f"<span class='infos'>{len(echanges)} requête(s) sur {MAX_REQUETES} · "
+                f"dernière activité : {echanges[-1]['date']}</span>", unsafe_allow_html=True)
+    st.divider()
+    for rang, echange in enumerate(echanges):
+        afficher_echange(echange, rang, echanges)
+else:
+    afficher_accueil()
+
+# ------------------------------------------------------------------ zone de saisie fixée en bas
+if not mode_pr and st.session_state.edition is None:
+    with st.bottom:
+        if limite_atteinte:
+            st.caption(f"Cette conversation a atteint la limite de {MAX_REQUETES} requêtes. "
+                       "Vous pouvez modifier un code existant ou démarrer une nouvelle conversation.")
+        saisie = st.chat_input(
+            "Collez votre code ou ajoutez un fichier…", key="code-composer",
+            disabled=limite_atteinte, accept_file=True, file_type=EXTENSIONS,
+        )
+        st.markdown('<div class="composer-hint">Analyse multilangage · Détection automatique du langage</div>',
+                    unsafe_allow_html=True)
+else:
+    saisie = None
+
+# ------------------------------------------------------------------ envois
+envoi = None
+if saisie:
+    if isinstance(saisie, str):
+        if saisie.strip():
+            envoi = {"code": saisie, "nom": "", "origine": None}
+    elif saisie.files and saisie.text.strip():
+        st.warning("Envoyez le fichier et le texte dans deux messages séparés.")
+    elif saisie.files:
+        fichier = saisie.files[0]
+        envoi = {"code": fichier.getvalue().decode("utf-8", errors="replace"),
+                 "nom": fichier.name, "origine": None}
+    elif saisie.text.strip():
+        envoi = {"code": saisie.text, "nom": "", "origine": None}
+
+if envoi is not None and (not limite_atteinte or envoi.get("origine") is not None):
+    if not envoi["code"].strip():
+        st.warning("Collez du code ou importez un fichier avant de lancer l'analyse.")
+    else:
+        traiter_envoi(envoi["code"], envoi["nom"], envoi["origine"])
+
+# Après une analyse, la page descend vers la nouvelle réponse
+cible_defilement = st.session_state.pop("defiler", None)
+if cible_defilement:
+    defiler_vers_le_bas(cible_defilement)
