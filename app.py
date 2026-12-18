@@ -15,7 +15,7 @@ import re
 import requests
 import streamlit as st
 
-from agent import historique
+from agent import github_client, historique
 from agent.fusion import (
     bilan_final, categorie_libelle, preparer_rapport_affichage, redacter_secret,
 )
@@ -63,13 +63,15 @@ st.markdown("""
 html, body, [class*="css"] {font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;}
 [data-testid="stAppViewContainer"] {background:var(--white);}
 [data-testid="stHeader"] {background:transparent;}
-.block-container {max-width:1200px; padding:2rem 2rem 1rem;}
+.block-container {max-width:1320px; padding:2rem 2.4rem 1rem;}
 [data-testid="stMainBlockContainer"] {padding-bottom:12rem !important;}
 [data-testid="stSidebar"] {background:var(--canvas); border-right:1px solid var(--border);}
-[data-testid="stSidebarUserContent"] {padding-top:1rem;}
+[data-testid="stSidebarUserContent"] {padding:1.15rem .9rem .9rem;}
 [data-testid="stSidebar"] [data-testid="stButton"] button {border-radius:10px;}
-[data-testid="stBaseButton-primary"] {background:var(--teal); border-color:var(--teal);}
-[data-testid="stBaseButton-primary"]:hover {background:#116B64; border-color:#116B64;}
+[data-testid="stBaseButton-primary"] {background:linear-gradient(110deg,#16B8AA,#16A085);
+    border-color:#16A085; color:#06231F;}
+[data-testid="stBaseButton-primary"]:hover {background:linear-gradient(110deg,#32D4C5,#21B18E);
+    border-color:#21B18E; color:#06231F;}
 .logo-agent {display:flex; align-items:center; gap:13px; margin:-.15rem 0 .85rem; color:var(--navy);}
 .logo-mark {width:54px; height:54px; flex:none;}
 .logo-agent strong {display:block; font-size:1.42rem; line-height:1.1; letter-spacing:-.025em;}
@@ -77,32 +79,54 @@ html, body, [class*="css"] {font-family: Inter, ui-sans-serif, system-ui, -apple
 .sidebar-section {display:block; box-sizing:border-box; margin:0; padding:.55rem 0 .6rem;
                   min-height:1.2rem; color:var(--muted); font-size:.72rem; line-height:1.3;
                   font-weight:700; letter-spacing:.08em; text-transform:uppercase;}
-.empty-state {max-width:780px; margin:8vh auto 0; text-align:center;}
-.empty-state h1 {color:var(--navy); font-size:2.55rem; letter-spacing:-.045em; font-weight:720;}
+.empty-state {max-width:930px; margin:5vh auto 0; text-align:center;}
+.empty-state h1 {color:var(--navy); font-size:2.65rem; letter-spacing:-.045em; font-weight:720;}
 .empty-state p {color:var(--muted); font-size:1.05rem; line-height:1.65;}
-.home-cards {max-width:760px; margin:2rem auto 0;}
+.home-cards {max-width:1050px; margin:2rem auto 0;}
 [class*="st-key-home-code-card"], [class*="st-key-home-pr-card"] {
-    min-height:150px; padding:1rem 1rem .75rem; border:1px solid var(--border);
-    border-radius:16px; background:#fff; transition:border-color .15s, box-shadow .15s;
+    min-height:260px; padding:1.3rem 1.35rem 1rem; border:1px solid var(--border);
+    border-radius:18px; background:#fff; transition:border-color .15s, box-shadow .15s;
 }
 [class*="st-key-home-code-card"]:hover, [class*="st-key-home-pr-card"]:hover {
-    border-color:#B8D7D3; box-shadow:0 4px 16px #142D4E0A;
+    border-color:#36BFB2; box-shadow:0 8px 26px #14B8A61A;
 }
 [class*="st-key-home-code-card"] [data-testid="stButton"] button,
 [class*="st-key-home-pr-card"] [data-testid="stButton"] button {
-    min-height:2.8rem; justify-content:flex-start; border:0; background:transparent;
-    color:var(--navy); font-weight:650; padding:.4rem .2rem;
+    min-height:2.8rem; justify-content:center; border:0; border-radius:11px;
+    background:linear-gradient(110deg,#16B8AA,#16A085); color:#06231F;
+    font-weight:680; padding:.45rem .8rem; margin-top:.4rem;
 }
 [class*="st-key-home-code-card"] [data-testid="stButton"] button:hover,
-[class*="st-key-home-pr-card"] [data-testid="stButton"] button:hover {background:#F1F7F6;}
+[class*="st-key-home-pr-card"] [data-testid="stButton"] button:hover {
+    background:linear-gradient(110deg,#32D4C5,#21B18E); color:#06231F;
+}
 [class*="st-key-home-code-card"] [data-testid="stMarkdownContainer"] p,
 [class*="st-key-home-pr-card"] [data-testid="stMarkdownContainer"] p {
     color:var(--muted); font-size:.88rem; line-height:1.5;
 }
+.home-card-heading {display:flex; align-items:center; gap:.9rem; margin:.05rem 0 .75rem;}
+.home-card-icon {display:grid; place-items:center; width:2.65rem; height:2.65rem;
+    flex:none; border:1px solid #2DD4BF55; border-radius:13px; background:#14B8A615;
+    color:#0F9F93; font-size:1.3rem;}
+.home-card-heading h2 {margin:0; color:var(--navy); font-size:1.2rem; letter-spacing:-.02em;}
+.home-card-description {min-height:3.3rem; color:var(--muted); font-size:.9rem; line-height:1.55;}
+.home-card-tags {display:flex; flex-wrap:wrap; gap:.4rem; margin:.9rem 0 .8rem;}
+.home-card-tags span, .scope-unavailable {
+    padding:.3rem .55rem; border:1px solid var(--border); border-radius:999px;
+    color:var(--muted); font-size:.72rem; white-space:nowrap;
+}
+.home-card-tags span {background:#F0F7F6; border-color:#D6EEEA; color:#176C66;}
+.st-key-analysis-scopes {max-width:1050px; margin:1.2rem auto 0; padding:1rem 1.15rem;
+    border:1px solid var(--border); border-radius:16px; background:#FFFFFF80;}
+.scope-title {margin:0 0 .2rem; color:var(--navy); font-size:.94rem; font-weight:680;}
+.scope-unavailable {display:inline-flex; margin:.25rem .25rem .1rem 0; opacity:.58;
+    border-style:dashed; cursor:not-allowed;}
+.scope-note {margin:.3rem 0 0; color:var(--muted); font-size:.75rem; line-height:1.45;}
+[data-testid="stPills"] [role="option"] {border-radius:999px;}
 [data-testid="stChatInput"] {max-width:900px; margin:0 auto;}
-[data-testid="stChatInput"] textarea {min-height:58px; border-radius:14px !important;}
-[data-testid="stChatInput"] > div {border:1px solid #D7E0E8; border-radius:16px;
-    box-shadow:0 3px 12px #142D4E0A; background:#fff;}
+[data-testid="stChatInput"] textarea {min-height:65px; border-radius:14px !important;}
+[data-testid="stChatInput"] > div {border:1px solid #2DD4BF80; border-radius:16px;
+    box-shadow:0 3px 14px #14B8A615; background:#fff;}
 [data-testid="stChatInput"] > div:focus-within {border-color:var(--teal);
     box-shadow:0 0 0 1px var(--teal), 0 3px 12px #142D4E0A;}
 .composer-hint {max-width:900px; margin:.2rem auto 0; color:var(--muted); font-size:.74rem; text-align:center;}
@@ -155,12 +179,21 @@ html, body, [class*="css"] {font-family: Inter, ui-sans-serif, system-ui, -apple
 [class*="st-key-history-item"] [data-testid="stCaptionContainer"] p {
     margin:-.12rem .42rem .04rem; color:var(--muted); font-size:.68rem; line-height:1.12;}
 .st-key-history-list {
-    max-height:min(48vh, 480px); overflow-y:auto; overflow-x:hidden;
+    max-height:calc(100vh - 265px); overflow-y:auto; overflow-x:hidden;
     gap:.14rem !important; overscroll-behavior:contain;
     padding-right:.18rem; scrollbar-width:thin; scrollbar-color:#AAB8C8 transparent;
 }
 .st-key-history-list::-webkit-scrollbar {width:6px;}
 .st-key-history-list::-webkit-scrollbar-thumb {background:#AAB8C8; border-radius:8px;}
+.sidebar-footer {margin-top:.65rem; padding-top:.7rem; border-top:1px solid var(--border);}
+.sidebar-footer-row {display:flex; align-items:center; justify-content:space-between; gap:.6rem;}
+.sidebar-profile {display:flex; align-items:center; gap:.55rem; min-width:0;
+    color:var(--navy); font-size:.78rem; font-weight:620;}
+.profile-avatar {display:grid; place-items:center; width:2rem; height:2rem; flex:none;
+    border:1px solid #2DD4BF66; border-radius:50%; background:#14B8A61A; color:#16A085;}
+.github-status {margin:.35rem 0 0; color:var(--muted); font-size:.7rem;}
+.st-key-sidebar-github button {width:2.35rem; height:2.35rem; min-height:2.35rem; padding:0;
+    justify-content:center; border-radius:50%;}
 .sidebar-section:not(:first-child) {margin-top:.55rem;}
 .sidebar-section {margin-bottom:.28rem;}
 [class*="st-key-code-block-"] {position:relative;}
@@ -272,7 +305,7 @@ div[class*="st-key-edition-zone"] [data-testid="stButton"] button {
     .empty-state h1 {font-size:1.9rem;}
     .empty-state p {font-size:.96rem;}
     .home-cards {margin-top:.9rem;}
-    [class*="st-key-home-code-card"], [class*="st-key-home-pr-card"] {min-height:126px; padding:.7rem;}
+    [class*="st-key-home-code-card"], [class*="st-key-home-pr-card"] {min-height:220px; padding:.9rem;}
     .pr-form {padding:1rem;}
     .composer-hint {font-size:.68rem;}
 }
@@ -290,7 +323,7 @@ div[class*="st-key-edition-zone"] [data-testid="stButton"] button {
 
 # The URL query parameter persists the appearance choice across reloads and navigation.
 if "theme" not in st.session_state:
-    st.session_state.theme = "dark" if st.query_params.get("theme") == "dark" else "light"
+    st.session_state.theme = "light" if st.query_params.get("theme") == "light" else "dark"
 if st.session_state.theme == "dark":
     st.markdown("""
     <style>
@@ -318,6 +351,7 @@ if st.session_state.theme == "dark":
     [data-testid="stExpander"], [class*="st-key-home-code-card"],
     [class*="st-key-home-pr-card"], [class*="st-key-history-item"],
     [class*="st-key-pr-form"], .pr-header,
+    [class*="st-key-analysis-scopes"],
     [class*="st-key-user-bubble"] [data-testid="stChatMessage"] {
         background:#111B2E !important; border-color:#29384E !important; color:#E2E8F0;
     }
@@ -335,10 +369,15 @@ if st.session_state.theme == "dark":
     }
     [data-testid="stBaseButton-secondary"]:hover,
     [data-testid="stBaseButton-tertiary"]:hover {background:#20334A !important;}
-    [class*="st-key-home-code-card"] [data-testid="stButton"] button,
-    [class*="st-key-home-pr-card"] [data-testid="stButton"] button {color:#E2E8F0;}
     [class*="st-key-home-code-card"] [data-testid="stMarkdownContainer"] p,
     [class*="st-key-home-pr-card"] [data-testid="stMarkdownContainer"] p {color:#A7B4C7;}
+    .home-card-heading h2, .scope-title {color:#E2E8F0;}
+    .home-card-icon {background:#14B8A622; color:#5EEAD4; border-color:#2DD4BF55;}
+    .home-card-tags span {background:#0D322F; border-color:#1B5B54; color:#8DE4D9;}
+    .home-card-tags span, .scope-unavailable {color:#A7B4C7;}
+    .scope-note {color:#A7B4C7;}
+    .sidebar-profile {color:#E2E8F0;}
+    .sidebar-footer {border-color:#29384E;}
     [data-testid="stCode"], pre, code {background:#101827 !important; color:#D7E0EC;}
     .evidence-trigger {color:#A7B4C7;}
     .empty-state h1, .titre-conversation, .pr-header h2, .pr-file-title {color:#E2E8F0;}
@@ -356,6 +395,93 @@ INTRODUCTION_AVEC_CONSTATS = (
 INTRODUCTION_SANS_CONSTAT = (
     "Voici le bilan détaillé du code soumis et les résultats des contrôles statiques effectués."
 )
+AXES_ANALYSE = ("Sécurité", "Qualité du code")
+CATEGORIES_SECURITE = {
+    "injection_sql", "injection_commande", "execution_code", "xss", "deserialisation",
+    "memoire", "secret_en_clair", "chemin_fichier", "cryptographie", "validation_entree",
+    "autre",
+}
+
+
+def axes_selectionnes():
+    selection = st.session_state.get("axes_revue", list(AXES_ANALYSE))
+    return set(selection or AXES_ANALYSE)
+
+
+def filtrer_rapport_par_axes(rapport, axes=None):
+    """Filtre les constats à l'affichage; les contrôles exécutés restent inchangés."""
+    axes = set(axes if axes is not None else axes_selectionnes())
+    if axes == set(AXES_ANALYSE):
+        return rapport
+    resultat = dict(rapport)
+    problemes = rapport.get("problemes", [])
+    if "Sécurité" in axes and "Qualité du code" not in axes:
+        resultat["problemes"] = [
+            probleme for probleme in problemes
+            if probleme.get("categorie") in CATEGORIES_SECURITE
+        ]
+    elif "Qualité du code" in axes and "Sécurité" not in axes:
+        resultat["problemes"] = [
+            probleme for probleme in problemes
+            if probleme.get("categorie") not in CATEGORIES_SECURITE
+        ]
+    else:
+        resultat["problemes"] = problemes
+    return resultat
+
+
+def afficher_options_analyse():
+    with st.container(key="analysis-scopes"):
+        st.markdown('<div class="scope-title">Axes à mettre en avant</div>', unsafe_allow_html=True)
+        st.pills(
+            "Filtrer les constats affichés",
+            options=list(AXES_ANALYSE),
+            selection_mode="multi",
+            default=list(AXES_ANALYSE),
+            key="axes_revue",
+            label_visibility="collapsed",
+        )
+        st.markdown(
+            '<div><span class="scope-unavailable" title="Aucun contrôle de performance dédié '
+            'n’est actuellement produit par le moteur">Optimisations et performance · indisponible</span>'
+            '<span class="scope-unavailable" title="L’application n’exécute pas de tests '
+            'et ne mesure pas la couverture">Tests et couverture · non exécutés</span></div>'
+            '<div class="scope-note">Ces axes filtrent les constats visibles; tous les contrôles '
+            'statiques actuellement pris en charge sont exécutés. Aucun test ni mesure de couverture '
+            'n’est lancé.</div>',
+            unsafe_allow_html=True,
+        )
+
+
+def afficher_note_filtre():
+    axes = axes_selectionnes()
+    if axes != set(AXES_ANALYSE):
+        nom_axes = " et ".join(sorted(axes)) if axes else "tous les axes"
+        st.caption(
+            f"Constats affichés selon : {nom_axes}. Les autres constats ne sont pas supprimés "
+            "de l’historique; réactivez les deux axes pour les revoir."
+        )
+
+
+def reference_pr_depuis_saisie(texte):
+    """Ne route automatiquement que les URL PR GitHub et références owner/repo#n."""
+    texte = (texte or "").strip()
+    est_url_pr = re.fullmatch(
+        r"https://github\.com/[^/\s]+/[^/\s#]+/(?:pull|pulls)/[1-9]\d*/?",
+        texte,
+        flags=re.IGNORECASE,
+    )
+    est_reference_courte = re.fullmatch(
+        r"[^/\s]+/[^#\s]+#[1-9]\d+",
+        texte,
+    )
+    if not est_url_pr and not est_reference_courte:
+        return None
+    try:
+        github_client.analyser_reference_pr(texte)
+    except ValueError:
+        return None
+    return texte
 
 
 def nouvelle_conversation():
@@ -483,6 +609,7 @@ def afficher_code_preuve(code, portion_surlignee, langage=None):
 def afficher_rapport(r, cle, rang_a_modifier=None):
     """Présente chaque constat avec une preuve reliée au code source."""
     r = preparer_rapport_affichage(r, r.get("code_source"))
+    r = filtrer_rapport_par_axes(r)
     introduction = INTRODUCTION_AVEC_CONSTATS if r["problemes"] else INTRODUCTION_SANS_CONSTAT
     st.markdown(introduction)
     with st.container(key=f"code-status-{cle}"):
@@ -745,7 +872,11 @@ def afficher_revue_pull_request(revue):
 
     fichiers = revue.get("fichiers", [])
     analyses = [f for f in fichiers if f.get("rapport")]
-    constats = sum(len(f["rapport"]["problemes"]) for f in analyses)
+    constats_bruts = sum(len(f["rapport"]["problemes"]) for f in analyses)
+    constats = sum(
+        len(filtrer_rapport_par_axes(f["rapport"]).get("problemes", []))
+        for f in analyses
+    )
     bilan = revue.get("bilan_fichiers") or {
         "fichiers_declares": revue.get("fichiers_modifies", len(fichiers)),
         "fichiers_recuperes": len(fichiers),
@@ -780,9 +911,14 @@ def afficher_revue_pull_request(revue):
                 f"Des constats sont présentés pour **{len(analyses)}** fichier(s) analysé(s), "
                 f"sur **{bilan.get('fichiers_declares', len(fichiers))}** fichier(s) modifié(s).")
         elif analyses:
-            st.markdown(
-                f"Aucun constat dans les contrôles exécutés sur **{len(analyses)}** "
-                "fichier(s) analysé(s).")
+            if constats_bruts and constats == 0:
+                st.markdown(
+                    f"Aucun constat dans les axes affichés pour **{len(analyses)}** fichier(s). "
+                    "D’autres constats peuvent être masqués par le filtre.")
+            else:
+                st.markdown(
+                    f"Aucun constat dans les contrôles exécutés sur **{len(analyses)}** "
+                    "fichier(s) analysé(s).")
         else:
             st.info("Les changements et leurs différences sont affichés ci-dessous.")
 
@@ -817,8 +953,9 @@ def afficher_revue_pull_request(revue):
                 st.markdown("**Analyse du fichier**")
                 afficher_rapport(fichier["rapport"], f"pr-{index}")
                 base = os.path.splitext(fichier["nom"])[0].replace("/", "_")
+                rapport_export = filtrer_rapport_par_axes(fichier["rapport"])
                 st.download_button(
-                    "Exporter l'analyse en PDF", data=generer_pdf(fichier["rapport"]),
+                    "Exporter l'analyse en PDF", data=generer_pdf(rapport_export),
                     file_name=f"revue_{base}.pdf", mime="application/pdf",
                     key=f"pr-pdf-{index}", icon=":material/download:",
                 )
@@ -826,6 +963,28 @@ def afficher_revue_pull_request(revue):
                 st.warning(fichier["erreur"])
             elif not fichier.get("langage"):
                 st.caption("Ce type de fichier est présenté pour référence, sans analyse automatique.")
+
+
+def traiter_reference_pr(reference):
+    try:
+        with st.status("Préparation de l'analyse…", expanded=True) as statut:
+            revue = examiner_pull_request(
+                reference, etape=lambda message: statut.update(label=message, expanded=True))
+            statut.update(label="Analyse terminée", state="complete", expanded=False)
+    except (ValueError, requests.RequestException) as erreur:
+        st.session_state.pr_error = f"Impossible de charger cette Pull Request : {erreur}"
+        st.session_state.interface_mode = "pr"
+        st.rerun()
+    conversation = nouvelle_conversation()
+    conversation["titre"] = historique.generer_titre(
+        pr_numero=revue["numero"], pr_titre=revue.get("titre"))
+    conversation["github"] = {"pr_review": revue}
+    conversation["id"] = historique.enregistrer(conversation)
+    st.session_state.conv = conversation
+    st.query_params["conversation"] = str(conversation["id"])
+    st.session_state.interface_mode = "home"
+    st.session_state.pr_error = None
+    st.rerun()
 
 
 def afficher_formulaire_pull_request():
@@ -852,24 +1011,7 @@ def afficher_formulaire_pull_request():
         if not reference.strip():
             st.session_state.pr_error = "Renseignez l'URL de la Pull Request ou depot#numero."
             st.rerun()
-        try:
-            with st.status("Préparation de l'analyse…", expanded=True) as statut:
-                revue = examiner_pull_request(
-                    reference, etape=lambda message: statut.update(label=message, expanded=True))
-                statut.update(label="Analyse terminée", state="complete", expanded=False)
-        except (ValueError, requests.RequestException) as erreur:
-            st.session_state.pr_error = f"Impossible de charger cette Pull Request : {erreur}"
-            st.rerun()
-        conversation = nouvelle_conversation()
-        conversation["titre"] = historique.generer_titre(
-            pr_numero=revue["numero"], pr_titre=revue.get("titre"))
-        conversation["github"] = {"pr_review": revue}
-        conversation["id"] = historique.enregistrer(conversation)
-        st.session_state.conv = conversation
-        st.query_params["conversation"] = str(conversation["id"])
-        st.session_state.interface_mode = "home"
-        st.session_state.pr_error = None
-        st.rerun()
+        traiter_reference_pr(reference)
 
 
 def afficher_echange(echange, rang, echanges):
@@ -945,10 +1087,12 @@ def afficher_echange(echange, rang, echanges):
                     rang_a_modifier=rang,
                 )
                 base = os.path.splitext(echange["nom_fichier"])[0]
+                rapport_export = filtrer_rapport_par_axes(
+                    dict(echange["rapport"], code_source=echange["code"]))
                 with st.container(key=f"message-actions-assistant-{rang}"):
                     st.download_button(
                         "Exporter en PDF",
-                        data=generer_pdf(dict(echange["rapport"], code_source=echange["code"])),
+                        data=generer_pdf(rapport_export),
                         file_name=f"revue_{base}.pdf",
                         mime="application/pdf",
                         key=f"pdf_{rang}",
@@ -1076,12 +1220,24 @@ def afficher_ligne_historique(conversation, actif):
     titre_affiche = conversation["titre"]
     if titre_affiche.startswith("Analyse ") and " — " in titre_affiche:
         titre_affiche = titre_affiche.removeprefix("Analyse ")
+    if conversation.get("est_pr"):
+        icone = ":material/merge_type:"
+    else:
+        langage = (conversation.get("langage") or "").lower()
+        icone = {
+            "python": ":material/terminal:",
+            "javascript": ":material/data_object:",
+            "java": ":material/data_object:",
+            "php": ":material/web:",
+            "c": ":material/memory:",
+            "cpp": ":material/memory:",
+        }.get(langage, ":material/code:")
     with st.container(key=f"history-item-{identifiant}"):
         ouvrir, actions = st.columns([1, 0.36], gap="small", vertical_alignment="top")
         with ouvrir:
             if st.button(
                 titre_affiche, key=f"history-open-{identifiant}",
-                icon=":material/merge_type:" if conversation.get("est_pr") else ":material/code:",
+                icon=icone,
                 type="primary" if actif else "tertiary",
                 help=f"{conversation['date']} · {conversation['nb']} requête(s)",
                 width="stretch", wrap=True,
@@ -1173,36 +1329,55 @@ def afficher_accueil():
         description = "Le langage sera détecté automatiquement ; importez un fichier avec le bouton +."
     else:
         titre = "Que souhaitez-vous analyser ?"
-        description = ("Examinez votre code, détectez les vulnérabilités et améliorez sa qualité "
-                       "grâce à l'intelligence artificielle.")
+        description = (
+            "Examinez votre code, détectez les vulnérabilités et passez en revue vos Pull Requests GitHub."
+        )
     st.markdown(
         f'<div class="empty-state"><h1>{titre}</h1><p>{description}</p></div>',
         unsafe_allow_html=True,
     )
     if st.session_state.interface_mode != "home":
+        afficher_options_analyse()
         return
     with st.container(key="home-cards"):
         code_card, pr_card = st.columns(2, gap="medium")
         with code_card:
             with st.container(key="home-code-card", border=True):
+                st.markdown(
+                    '<div class="home-card-heading"><span class="home-card-icon">&lt;/&gt;</span>'
+                    '<h2>Analyser du code</h2></div>'
+                    '<div class="home-card-description">Collez un extrait, importez un fichier '
+                    'ou déposez un script à examiner localement.</div>'
+                    '<div class="home-card-tags"><span>Audit de sécurité</span>'
+                    '<span>Qualité et syntaxe</span><span>Corrections proposées</span></div>',
+                    unsafe_allow_html=True,
+                )
                 if st.button(
-                    "Analyser du code", key="home-code", icon=":material/code:",
-                    type="secondary", width="stretch",
+                    "Démarrer l'analyse", key="home-code", icon=":material/arrow_forward:",
+                    type="primary", width="stretch",
                 ):
                     st.session_state.interface_mode = "code"
                     st.session_state.defiler = "composer"
                     st.rerun()
-                st.caption("Collez un extrait ou importez un fichier à examiner.")
         with pr_card:
             with st.container(key="home-pr-card", border=True):
+                st.markdown(
+                    '<div class="home-card-heading"><span class="home-card-icon">PR</span>'
+                    '<h2>Analyser une Pull Request GitHub</h2></div>'
+                    '<div class="home-card-description">Saisissez l’URL d’une PR pour examiner '
+                    'ses différences et analyser localement les fichiers pris en charge.</div>'
+                    '<div class="home-card-tags"><span>Revue de différences</span>'
+                    '<span>Analyse locale</span><span>Grandes PR par lots</span></div>',
+                    unsafe_allow_html=True,
+                )
                 if st.button(
-                    "Analyser une Pull Request GitHub", key="home-pr",
-                    icon=":material/merge_type:", type="secondary", width="stretch",
+                    "Démarrer l'analyse", key="home-pr",
+                    icon=":material/arrow_forward:", type="primary", width="stretch",
                 ):
                     st.session_state.interface_mode = "pr"
                     st.session_state.pr_error = None
                     st.rerun()
-                st.caption("Consultez les changements et l'analyse des fichiers de la PR.")
+    afficher_options_analyse()
 
 
 # ------------------------------------------------------------------ message de confirmation
@@ -1227,7 +1402,7 @@ with st.sidebar:
             st.session_state.theme = "light" if st.session_state.theme == "dark" else "dark"
             st.query_params["theme"] = st.session_state.theme
             st.rerun()
-    if st.button("Nouvelle conversation", type="primary", width="stretch", icon=":material/add:"):
+    if st.button("Nouvelle analyse", type="primary", width="stretch", icon=":material/add:"):
         st.session_state.conv = nouvelle_conversation()
         st.query_params.pop("conversation", None)
         st.session_state.edition = None
@@ -1235,13 +1410,7 @@ with st.sidebar:
         st.session_state.interface_mode = "home"
         st.session_state.pr_error = None
         st.rerun()
-    if st.button(
-        "Analyser une Pull Request", key="sidebar-pr", type="secondary",
-        width="stretch", icon=":material/merge_type:",
-    ):
-        st.session_state.interface_mode = "pr"
-        st.session_state.pr_error = None
-        st.rerun()
+    st.markdown('<div class="sidebar-section">Historique</div>', unsafe_allow_html=True)
     conversations = historique.lister()
     groupes = historique.grouper_conversations(conversations)
     with st.container(key="history-list"):
@@ -1253,6 +1422,28 @@ with st.sidebar:
             st.markdown(f'<div class="sidebar-section">{nom_groupe}</div>', unsafe_allow_html=True)
             for conversation in elements:
                 afficher_ligne_historique(conversation, conversation["id"] == conv.get("id"))
+    with st.container(key="sidebar-footer"):
+        footer_profile, footer_github = st.columns([1, 0.28], vertical_alignment="center")
+        with footer_profile:
+            st.markdown(
+                '<div class="sidebar-profile"><span class="profile-avatar">CL</span>'
+                '<span>Analyse locale</span></div>',
+                unsafe_allow_html=True,
+            )
+        with footer_github:
+            if st.button(
+                "", key="sidebar-github", icon=":material/merge_type:",
+                help="Analyser une Pull Request GitHub", type="tertiary",
+            ):
+                st.session_state.interface_mode = "pr"
+                st.session_state.pr_error = None
+                st.rerun()
+        statut_github = (
+            "Jeton GitHub configuré · dépôts publics disponibles"
+            if os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+            else "GitHub · dépôts publics disponibles"
+        )
+        st.markdown(f'<div class="github-status">{statut_github}</div>', unsafe_allow_html=True)
 
 # ------------------------------------------------------------------ contenu de la conversation
 echanges = conv["echanges"]
@@ -1261,6 +1452,8 @@ mode_pr = st.session_state.interface_mode == "pr"
 if mode_pr:
     afficher_formulaire_pull_request()
 elif conv.get("github", {}).get("pr_review"):
+    afficher_options_analyse()
+    afficher_note_filtre()
     afficher_revue_pull_request(conv["github"]["pr_review"])
     for rang, echange in enumerate(echanges):
         afficher_echange(echange, rang, echanges)
@@ -1271,6 +1464,8 @@ elif echanges:
     )
     st.markdown(f"<span class='infos'>{len(echanges)} requête(s) sur {MAX_REQUETES} · "
                 f"dernière activité : {echanges[-1]['date']}</span>", unsafe_allow_html=True)
+    afficher_options_analyse()
+    afficher_note_filtre()
     st.divider()
     for rang, echange in enumerate(echanges):
         afficher_echange(echange, rang, echanges)
@@ -1284,10 +1479,13 @@ if not mode_pr and st.session_state.edition is None:
             st.caption(f"Cette conversation a atteint la limite de {MAX_REQUETES} requêtes. "
                        "Vous pouvez modifier un code existant ou démarrer une nouvelle conversation.")
         saisie = st.chat_input(
-            "Collez votre code ou ajoutez un fichier…", key="code-composer",
+            "Saisissez une URL de Pull Request GitHub ou collez votre code ici…",
+            key="code-composer",
             disabled=limite_atteinte, accept_file=True, file_type=EXTENSIONS,
         )
-        st.markdown('<div class="composer-hint">Analyse multilangage · Détection automatique du langage</div>',
+        st.markdown(
+            '<div class="composer-hint">Collez du code, ajoutez un fichier ou soumettez une URL de PR GitHub · '
+            'Analyse locale multilangage</div>',
                     unsafe_allow_html=True)
 else:
     saisie = None
@@ -1311,7 +1509,15 @@ if envoi is not None and (not limite_atteinte or envoi.get("origine") is not Non
     if not envoi["code"].strip():
         st.warning("Collez du code ou importez un fichier avant de lancer l'analyse.")
     else:
-        traiter_envoi(envoi["code"], envoi["nom"], envoi["origine"])
+        reference_pr = (
+            reference_pr_depuis_saisie(envoi["code"])
+            if not envoi.get("nom") and envoi.get("origine") is None
+            else None
+        )
+        if reference_pr:
+            traiter_reference_pr(reference_pr)
+        else:
+            traiter_envoi(envoi["code"], envoi["nom"], envoi["origine"])
 
 # Après une analyse, la page descend vers la nouvelle réponse
 cible_defilement = st.session_state.pop("defiler", None)
