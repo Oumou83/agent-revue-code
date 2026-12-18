@@ -1,8 +1,11 @@
 # Python
+.pytest_cache/
+
+.venv/
+.venv-1/
+venv/
 __pycache__/
 *.pyc
-.pytest_cache/
-.venv/
 
 # Secrets : ne JAMAIS envoyer sur GitHub
 .streamlit/secrets.toml
