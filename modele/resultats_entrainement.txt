@@ -1,31 +1,84 @@
 Version de scikit-learn : 1.9.1
+Exemples d'entraînement : 6819 | exemples de test : 1797
 
 ===== Régression logistique =====
-              precision    recall  f1-score   support
+F1 macro (toutes catégories) : 0.719
+Exactitude (catégorie exacte) : 0.779
+Détection vulnérable / sain : exactitude 0.855, F1 0.867
 
-        sain       0.92      0.93      0.92        83
-  vulnérable       0.92      0.91      0.92        80
+Détail par catégorie :
+                    precision    recall  f1-score   support
 
-    accuracy                           0.92       163
-   macro avg       0.92      0.92      0.92       163
-weighted avg       0.92      0.92      0.92       163
+            aucune       0.96      0.75      0.84       915
+             autre       0.42      0.63      0.51        70
+    chemin_fichier       1.00      1.00      1.00         2
+     cryptographie       0.80      1.00      0.89         8
+   deserialisation       0.78      0.89      0.83        47
+    execution_code       0.80      0.79      0.80       143
+   gestion_erreurs       0.47      0.67      0.55        73
+injection_commande       0.42      0.79      0.55        14
+     injection_sql       0.79      0.98      0.88       108
+           memoire       0.71      0.87      0.78       300
+   secret_en_clair       0.44      0.56      0.49        27
+ validation_entree       0.42      0.38      0.40        42
+               xss       0.72      0.98      0.83        48
 
-Matrice de confusion (lignes = réalité, colonnes = prédiction) :
-[[77  6]
- [ 7 73]]
+          accuracy                           0.78      1797
+         macro avg       0.67      0.79      0.72      1797
+      weighted avg       0.82      0.78      0.79      1797
 
-===== Random Forest =====
-              precision    recall  f1-score   support
+Exactitude par langage :
+langage
+cpp           0.919
+php           0.869
+python        0.840
+ruby          0.830
+csharp        0.792
+javascript    0.792
+fortran       0.724
+kotlin        0.724
+go            0.703
+swift         0.692
+java          0.683
 
-        sain       0.94      0.88      0.91        83
-  vulnérable       0.88      0.94      0.91        80
+===== SVM linéaire calibré =====
+F1 macro (toutes catégories) : 0.713
+Exactitude (catégorie exacte) : 0.842
+Détection vulnérable / sain : exactitude 0.902, F1 0.897
 
-    accuracy                           0.91       163
-   macro avg       0.91      0.91      0.91       163
-weighted avg       0.91      0.91      0.91       163
+Détail par catégorie :
+                    precision    recall  f1-score   support
 
-Matrice de confusion (lignes = réalité, colonnes = prédiction) :
-[[73 10]
- [ 5 75]]
+            aucune       0.88      0.93      0.91       915
+             autre       0.59      0.46      0.52        70
+    chemin_fichier       1.00      0.50      0.67         2
+     cryptographie       1.00      0.88      0.93         8
+   deserialisation       0.89      0.89      0.89        47
+    execution_code       0.85      0.77      0.81       143
+   gestion_erreurs       0.63      0.56      0.59        73
+injection_commande       0.71      0.36      0.48        14
+     injection_sql       0.87      0.94      0.91       108
+           memoire       0.77      0.87      0.82       300
+   secret_en_clair       0.67      0.37      0.48        27
+ validation_entree       0.82      0.21      0.34        42
+               xss       0.94      0.94      0.94        48
 
-Meilleur modèle : Régression logistique (F1 = 0.92)
+          accuracy                           0.84      1797
+         macro avg       0.82      0.67      0.71      1797
+      weighted avg       0.84      0.84      0.83      1797
+
+Exactitude par langage :
+langage
+cpp           0.932
+php           0.912
+ruby          0.879
+javascript    0.869
+python        0.852
+csharp        0.851
+kotlin        0.827
+fortran       0.801
+swift         0.793
+java          0.784
+go            0.764
+
+Meilleur modèle : Régression logistique (F1 macro = 0.719)

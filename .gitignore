@@ -1,1 +1,20 @@
+# Python
+.pytest_cache/
+
+# Environnements virtuels Python (à la racine ou dans les sous-dossiers)
+**/.venv*/
+**/venv*/
+**/.env/
+**/env/
+**/env-*/
+__pycache__/
+*.pyc
+
+# Secrets : ne JAMAIS envoyer sur GitHub
 .streamlit/secrets.toml
+
+# Historique local des analyses (base SQLite)
+donnees/
+
+# Résultats temporaires
+resultats_tests.txt

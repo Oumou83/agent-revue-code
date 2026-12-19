@@ -1,0 +1,1 @@
+Le modèle entraîné (detecteur_failles.joblib) sera créé ici par : python entrainement/entrainer_modele.py
