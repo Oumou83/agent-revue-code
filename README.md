@@ -22,6 +22,7 @@ disponible localement. Les constats sont fusionnés dans un rapport détaillé s
   (Node.js, Java, PHP, GCC ou G++); sans eux, les autres contrôles restent disponibles.
 
 ## Documentation technique
+- [Dossier complet de soutenance : architecture, parcours, moteur, données et schémas](docs/soutenance/README.md)
 - [Architecture réelle](docs/architecture.md)
 - [Arborescence complète](docs/arborescence.md)
 - [Moteur d'analyse](docs/moteur-analyse.md)
