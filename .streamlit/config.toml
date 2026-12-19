@@ -9,3 +9,5 @@ toolbarMode = "minimal"
 
 [server]
 maxUploadSize = 5
+headless = true
+enableXsrfProtection = true

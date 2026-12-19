@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta
 
 from agent import fusion, historique, rapport_texte
 from agent.github_client import analyser_reference_pr
-from agent.langages import deduire_nom, detecter_langage
+from agent.langages import deduire_nom, detecter_langage, ressemble_a_du_code
 
 
 def test_detection_langage_depuis_indice():
@@ -21,6 +21,14 @@ def test_detection_langage_depuis_indice():
     assert deduire_nom(
         "php", "<?php\nclass DepenseController extends Controller {}\n"
     ) == "DepenseController.php"
+
+
+def test_texte_general_ne_ressemble_pas_a_un_extrait_de_code():
+    assert not ressemble_a_du_code(
+        "Explique la différence entre Auth0 et Supabase."
+    )
+    assert ressemble_a_du_code("value = 1")
+    assert ressemble_a_du_code("function run() { return true; }")
 
 
 def test_reference_pull_request_accepte_url_et_forme_courte():
@@ -100,6 +108,13 @@ def test_recuperation_contenu_pr_refuse_hote_externe_et_fichier_trop_volumineux(
         pass
     else:
         raise AssertionError("Une URL de fichier non GitHub a été acceptée.")
+    try:
+        github_client.recuperer_contenu_fichier(
+            "https://github.com/org/repo/raw/main/exemple.py")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Une URL GitHub non brute a été acceptée.")
     assert appels == []
 
     class Reponse:
@@ -160,6 +175,35 @@ def test_recuperation_des_fichiers_pr_par_pages(monkeypatch):
     fichiers = github_client.recuperer_fichiers_modifies("org/repo", 12)
     assert len(fichiers) == 101
     assert pages == [1, 2]
+
+
+def test_limite_de_recuperation_pr_peut_etre_augmentee(monkeypatch):
+    from agent import github_client
+
+    pages = []
+
+    class Reponse:
+        def __init__(self, fichiers):
+            self.fichiers = fichiers
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self.fichiers
+
+    def get_fichiers(url, headers, params, timeout):
+        pages.append(params["page"])
+        if params["page"] > 5:
+            return Reponse([])
+        return Reponse([{"filename": f"fichier-{i}.py"} for i in range(100)])
+
+    monkeypatch.setattr(github_client, "_entetes", lambda: {})
+    monkeypatch.setattr(github_client.requests, "get", get_fichiers)
+    fichiers = github_client.recuperer_fichiers_modifies("org/repo", 12, limite=500)
+
+    assert len(fichiers) == 500
+    assert pages == [1, 2, 3, 4, 5, 6]
 
 
 def test_analyse_pr_au_dela_des_100_fichiers_recupere_les_fichiers(monkeypatch):
@@ -888,34 +932,41 @@ def test_pipeline_demande_un_langage_pour_un_extrait_ambiguous():
         raise AssertionError("A language-ambiguous snippet must request a manual selection.")
 
 
-def test_modele_existant_est_compatible_avec_scikit_learn_sans_avertissement(monkeypatch):
+def test_modele_existant_est_charge_et_utilise_sans_avertissement(monkeypatch):
     import warnings
 
-    import sklearn
     from sklearn.exceptions import InconsistentVersionWarning
 
     from agent import detecteur
+    from agent.decoupage import Bloc
 
     monkeypatch.setattr(detecteur, "_cache", {})
     with warnings.catch_warnings():
         warnings.simplefilter("error", InconsistentVersionWarning)
         paquet = detecteur.charger_modele()
-    assert paquet["sklearn"] == sklearn.__version__
+        constats = detecteur.analyser_blocs([Bloc(1, 1, "eval(expression)")], "python")
+    assert paquet["sklearn"] == "1.9.1"
+    assert constats[0]["categorie"] == "execution_code"
 
 
-def test_detecteur_refuse_un_modele_serialize_avec_une_autre_version(monkeypatch):
+def test_detecteur_accepte_uniquement_la_transition_de_version_verifiee(monkeypatch):
     from agent import detecteur
 
     monkeypatch.setattr(detecteur, "_cache", {})
     monkeypatch.setattr(detecteur.sklearn, "__version__", "1.10.0")
     monkeypatch.setattr(
         detecteur.joblib, "load", lambda chemin: {"pipeline": object(), "sklearn": "1.9.1"})
+    assert detecteur.charger_modele()["sklearn"] == "1.9.1"
+
+    monkeypatch.setattr(detecteur, "_cache", {})
+    monkeypatch.setattr(
+        detecteur.joblib, "load", lambda chemin: {"pipeline": object(), "sklearn": "1.8.2"})
     try:
         detecteur.charger_modele()
     except RuntimeError as erreur:
-        assert "sérialisé avec scikit-learn 1.9.1" in str(erreur)
+        assert "sérialisé avec scikit-learn 1.8.2" in str(erreur)
     else:
-        raise AssertionError("Un modèle scikit-learn incompatible a été accepté.")
+        raise AssertionError("Une version de modèle non vérifiée a été acceptée.")
 
 
 def test_pipeline_utilise_le_langage_fourni_manuellement(monkeypatch):
@@ -960,7 +1011,7 @@ def test_workflow_pr_affiche_le_rapport_sans_publication(monkeypatch, tmp_path, 
     monkeypatch.setenv("PR_NUMBER", "1")
     monkeypatch.setattr(
         main, "recuperer_fichiers_modifies",
-        lambda depot, numero: [{"filename": str(fichier), "status": "modified"}])
+        lambda depot, numero, limite=None: [{"filename": str(fichier), "status": "modified"}])
     monkeypatch.setattr(
         main, "analyser",
         lambda code, nom_fichier, langage: appels_analyse.append((code, nom_fichier, langage)) or rapport)
@@ -1071,6 +1122,7 @@ def test_generation_des_titres_code_et_pull_request():
         pr_numero=24,
         pr_titre="Gestion des utilisateurs",
     ) == "PR #24 — Gestion des utilisateurs"
+    assert historique._titre_automatique("", [], {}) == "Revue de code"
 
 
 def test_renommer_conserve_le_titre_et_les_donnees_apres_une_mise_a_jour(monkeypatch):

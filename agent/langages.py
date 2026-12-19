@@ -60,6 +60,14 @@ LANGAGES = {
     ),
 }
 
+_INDICES_CODE = (
+    r"(?m)^\s*(?:async\s+)?(?:def|class|function|import|from|return|const|let|var|"
+    r"public|private|protected|namespace|using|echo|include)\b",
+    r"<\?php|#include\b|=>|===|!==|->|::|&&|\|\||[{};]",
+    r"(?m)^\s*[$A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\s*(?:=(?!=)|\+=|-=|\*=|/=)\s*\S",
+    r"\b(?:print|printf|console\.log|System\.out\.print)\s*\(",
+)
+
 
 def langage_depuis_nom(nom_fichier):
     """Retourne le code du langage d'après l'extension du fichier (ou None)."""
@@ -94,6 +102,12 @@ def detecter_langage(code, nom_fichier=None):
     meilleur, score = classement[0]
     score_suivant = classement[1][1]
     return meilleur if score >= 2 and score > score_suivant else None
+
+
+def ressemble_a_du_code(texte):
+    """Repère les extraits plausibles sans traiter une question en prose comme du code."""
+    texte = str(texte or "").strip()
+    return bool(texte and any(re.search(motif, texte) for motif in _INDICES_CODE))
 
 
 def deduire_nom(code_langage, code):

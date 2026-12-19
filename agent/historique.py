@@ -179,7 +179,7 @@ def _titre_automatique(titre, echanges, github):
             langage=premier.get("code_langage") or rapport.get("code_langage") or "",
             problemes=rapport.get("problemes"),
         )
-    return titre_normalise or "Analyse de code"
+    return titre_normalise or "Revue de code"
 
 
 def _connexion():

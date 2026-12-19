@@ -5,32 +5,44 @@
 
 import os
 import re
+import warnings
 
 import joblib
 import sklearn
+from sklearn.exceptions import InconsistentVersionWarning
 
 from agent.categories import CATEGORIES, preparer_texte
 from agent.contrats import Constat
 
 CHEMIN_MODELE = os.path.join(os.path.dirname(__file__), "..", "modele", "detecteur_failles.joblib")
 SEUIL_CONFIANCE = 0.60   # en dessous, le modèle n'est pas assez sûr : on ne signale rien
+VERSIONS_MODELE_COMPATIBLES = {("1.9.1", "1.10.0")}
 
 _cache = {}
 
 
 def charger_modele():
-    """Charge le modèle une seule fois (puis le garde en mémoire)."""
+    """Charge une fois le modèle et accepte uniquement les versions vérifiées."""
     if "modele" not in _cache:
-        paquet = joblib.load(CHEMIN_MODELE) if os.path.exists(CHEMIN_MODELE) else None
+        if not os.path.exists(CHEMIN_MODELE):
+            paquet = None
+        elif sklearn.__version__ == "1.10.0":
+            # Cette seule transition a été vérifiée sur le modèle du dépôt.
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", InconsistentVersionWarning)
+                paquet = joblib.load(CHEMIN_MODELE)
+        else:
+            paquet = joblib.load(CHEMIN_MODELE)
         if paquet is not None:
             version_modele = paquet.get("sklearn") if isinstance(paquet, dict) else None
-            if version_modele != sklearn.__version__:
+            versions = (version_modele, sklearn.__version__)
+            if version_modele != sklearn.__version__ and versions not in VERSIONS_MODELE_COMPATIBLES:
                 version_affichee = version_modele or "inconnue"
                 raise RuntimeError(
                     f"Le modèle a été sérialisé avec scikit-learn {version_affichee}, "
                     f"mais l'environnement utilise {sklearn.__version__}. "
-                    "Installez les dépendances épinglées avec "
-                    "'python -m pip install -r requirements.txt'.")
+                    "Cette combinaison n'a pas été vérifiée. Utilisez la version épinglée "
+                    "dans requirements.txt.")
         _cache["modele"] = paquet
     return _cache["modele"]
 

@@ -1,9 +1,12 @@
 # Python
 .pytest_cache/
 
-.venv/
-.venv-1/
-venv/
+# Environnements virtuels Python (à la racine ou dans les sous-dossiers)
+**/.venv*/
+**/venv*/
+**/.env/
+**/env/
+**/env-*/
 __pycache__/
 *.pyc
 

@@ -8,21 +8,43 @@
 # Lancement :  streamlit run app.py
 
 import html
+import importlib.util
 import json
+import logging
 import os
 import re
+import uuid
+from pathlib import Path
 
 import requests
 import streamlit as st
+from streamlit.errors import StreamlitSecretNotFoundError
 
+from agent.authentication import (
+    auth0_est_configure,
+    determiner_mode_acces,
+    identite_oidc_authentifiee,
+    lire_cle_transfert_invite,
+    lire_configuration_supabase,
+    preparer_deconnexion_session,
+    preparer_portee_session,
+    proprietaire_depuis_identite,
+)
 from agent import github_client, historique
+from agent.conversation_storage import (
+    ConversationStorageError,
+    FallbackConversationHistory,
+    GuestConversationTransferVault,
+    SessionGuestHistory,
+    SupabaseUserHistory,
+)
 from agent.fusion import (
     bilan_final, categorie_libelle, preparer_rapport_affichage, redacter_secret,
 )
-from agent.langages import LANGAGES
+from agent.langages import LANGAGES, ressemble_a_du_code
 from agent.github_review import analyser_pull_request as examiner_pull_request
 from agent.pipeline import ErreurAnalyse, LangageNonReconnu, analyser
-from agent.rapport_pdf import generer_pdf
+from agent.rapport_pdf import generer_pdf, generer_pdf_revue_pr
 
 MAX_REQUETES = 12
 ETIQUETTES_ANALYSE = {
@@ -33,6 +55,108 @@ ETIQUETTES_ANALYSE = {
 }
 
 st.set_page_config(page_title="CodeLens AI", layout="wide")
+
+try:
+    auth0_configure = auth0_est_configure(st.secrets)
+except StreamlitSecretNotFoundError:
+    auth0_configure = False
+
+
+def ouvrir_connexion_auth0():
+    st.session_state.pop("_codelens_guest_mode", None)
+    if st.session_state.get("_codelens_transfer_ticket"):
+        return
+    historique_invite = st.session_state.get("_codelens_guest_history", {})
+    conversations = list(historique_invite.get("conversations", {}).values())
+    if conversations:
+        try:
+            coffre = creer_coffre_transfert()
+            st.session_state["_codelens_transfer_ticket"] = coffre.creer(
+                conversations
+            )
+        except ConversationStorageError as erreur:
+            st.session_state["_codelens_transfer_error"] = str(erreur)
+        return
+    st.login("auth0")
+
+
+def poursuivre_connexion_auth0():
+    st.session_state.pop("_codelens_transfer_ticket", None)
+    st.login("auth0")
+
+
+def creer_coffre_transfert():
+    chemin = Path(__file__).resolve().parent / "donnees" / "transferts_invite.sqlite"
+    return GuestConversationTransferVault(
+        chemin, lire_cle_transfert_invite(st.secrets)
+    )
+
+
+def jeton_id_pour_supabase():
+    if not utilisateur_connecte:
+        return None
+    try:
+        return st.user.tokens["id"]
+    except (AttributeError, KeyError, TypeError):
+        return None
+
+
+def deconnecter():
+    preparer_deconnexion_session(st.session_state)
+    st.logout()
+
+
+authlib_disponible = importlib.util.find_spec("authlib") is not None
+utilisateur_connecte = auth0_configure and st.user.is_logged_in
+identite_utilisateur = None
+
+if utilisateur_connecte:
+    identite_utilisateur = identite_oidc_authentifiee(
+        st.user.is_logged_in,
+        st.user.get("iss"),
+        st.user.get("sub"),
+    )
+    if identite_utilisateur is None:
+        st.title("Connexion non vérifiée")
+        st.error("Les informations d'identité Auth0 sont incomplètes. Reconnectez-vous.")
+        st.button("Se déconnecter", on_click=deconnecter)
+        st.stop()
+
+mode_acces = determiner_mode_acces(
+    utilisateur_connecte,
+    identite_utilisateur,
+    st.session_state.get("_codelens_guest_mode", False),
+)
+
+if mode_acces == "utilisateur":
+    portee_session = "user:" + proprietaire_depuis_identite(identite_utilisateur)
+    preparer_portee_session(st.session_state, portee_session)
+    historique_session = SessionGuestHistory(
+        st.session_state, key="_codelens_user_history"
+    )
+    configuration_supabase = lire_configuration_supabase(st.secrets)
+    primaire = None
+    avertissement_stockage = None
+    if configuration_supabase is not None:
+        url_supabase, cle_publishable = configuration_supabase
+        primaire = SupabaseUserHistory(
+            url_supabase,
+            cle_publishable,
+            identite_utilisateur,
+            jeton_id_pour_supabase,
+        )
+    else:
+        avertissement_stockage = (
+            "Historique personnel Supabase indisponible : configurez l'URL et "
+            "la clé publishable."
+        )
+    stockage_conversations = FallbackConversationHistory(
+        primaire, historique_session, avertissement_stockage
+    )
+else:
+    preparer_portee_session(st.session_state, "guest")
+    stockage_conversations = SessionGuestHistory(st.session_state)
+
 
 # Le jeton GitHub est facultatif pour les dépôts privés.
 if "GITHUB_TOKEN" not in os.environ:
@@ -58,6 +182,8 @@ LOGO_SVG = """
 st.markdown("""
 <style>
 :root {--navy:#142D4E; --teal:#147D75; --canvas:#F4F7FA; --white:#FFFFFF;
+       --surface:#FFFFFF; --surface-raised:#FFFFFF; --surface-muted:#F4F7FA;
+       --surface-accent:#F0F7F6; --surface-hover:#EFF7F6; --border-hover:#CBD5E1;
        --muted:#64748B; --border:#E2E8F0;
        --evidence-mark:#FEF3C7; --evidence-mark-text:#78350F;}
 html, body, [class*="css"] {font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;}
@@ -85,7 +211,7 @@ html, body, [class*="css"] {font-family: Inter, ui-sans-serif, system-ui, -apple
 .home-cards {max-width:1050px; margin:2rem auto 0;}
 [class*="st-key-home-code-card"], [class*="st-key-home-pr-card"] {
     min-height:260px; padding:1.3rem 1.35rem 1rem; border:1px solid var(--border);
-    border-radius:18px; background:#fff; transition:border-color .15s, box-shadow .15s;
+    border-radius:18px; background:var(--surface); transition:border-color .15s, box-shadow .15s;
 }
 [class*="st-key-home-code-card"]:hover, [class*="st-key-home-pr-card"]:hover {
     border-color:#36BFB2; box-shadow:0 8px 26px #14B8A61A;
@@ -111,22 +237,19 @@ html, body, [class*="css"] {font-family: Inter, ui-sans-serif, system-ui, -apple
 .home-card-heading h2 {margin:0; color:var(--navy); font-size:1.2rem; letter-spacing:-.02em;}
 .home-card-description {min-height:3.3rem; color:var(--muted); font-size:.9rem; line-height:1.55;}
 .home-card-tags {display:flex; flex-wrap:wrap; gap:.4rem; margin:.9rem 0 .8rem;}
-.home-card-tags span, .scope-unavailable {
+.home-card-tags span {
     padding:.3rem .55rem; border:1px solid var(--border); border-radius:999px;
     color:var(--muted); font-size:.72rem; white-space:nowrap;
 }
-.home-card-tags span {background:#F0F7F6; border-color:#D6EEEA; color:#176C66;}
+.home-card-tags span {background:var(--surface-accent); border-color:#D6EEEA; color:#176C66;}
 .st-key-analysis-scopes {max-width:1050px; margin:1.2rem auto 0; padding:1rem 1.15rem;
-    border:1px solid var(--border); border-radius:16px; background:#FFFFFF80;}
+    border:1px solid var(--border); border-radius:16px; background:var(--surface-muted);}
 .scope-title {margin:0 0 .2rem; color:var(--navy); font-size:.94rem; font-weight:680;}
-.scope-unavailable {display:inline-flex; margin:.25rem .25rem .1rem 0; opacity:.58;
-    border-style:dashed; cursor:not-allowed;}
-.scope-note {margin:.3rem 0 0; color:var(--muted); font-size:.75rem; line-height:1.45;}
 [data-testid="stPills"] [role="option"] {border-radius:999px;}
 [data-testid="stChatInput"] {max-width:900px; margin:0 auto;}
 [data-testid="stChatInput"] textarea {min-height:65px; border-radius:14px !important;}
 [data-testid="stChatInput"] > div {border:1px solid #2DD4BF80; border-radius:16px;
-    box-shadow:0 3px 14px #14B8A615; background:#fff;}
+    box-shadow:0 3px 14px #14B8A615; background:var(--surface);}
 [data-testid="stChatInput"] > div:focus-within {border-color:var(--teal);
     box-shadow:0 0 0 1px var(--teal), 0 3px 12px #142D4E0A;}
 .composer-hint {max-width:900px; margin:.2rem auto 0; color:var(--muted); font-size:.74rem; text-align:center;}
@@ -142,16 +265,16 @@ html, body, [class*="css"] {font-family: Inter, ui-sans-serif, system-ui, -apple
     border-radius:0 !important; background:transparent !important;
 }
 [class*="st-key-user-bubble"] [data-testid="stChatMessage"] {
-    background:#F4F7FA; border:1px solid var(--border); border-radius:16px;
+    background:var(--surface-muted); border:1px solid var(--border); border-radius:16px;
     padding:.55rem .75rem; margin-left:auto;
 }
 [class*="st-key-history-item"] {
     box-sizing:border-box; margin:.04rem 0; padding:.06rem .14rem .02rem;
-    background:#fff; border:1px solid var(--border); border-radius:12px;
+    background:var(--surface); border:1px solid var(--border); border-radius:12px;
     transition:border-color .15s, box-shadow .15s;
 }
 [class*="st-key-history-item"]:hover {
-    border-color:#CBD5E1; box-shadow:0 2px 8px #142D4E0A;
+    border-color:var(--border-hover); box-shadow:0 2px 8px #142D4E0A;
 }
 [class*="st-key-history-item"] [data-testid="stColumn"] > [data-testid="stVerticalBlock"] {
     gap:.08rem !important;
@@ -165,7 +288,7 @@ html, body, [class*="css"] {font-family: Inter, ui-sans-serif, system-ui, -apple
     flex:1 1 0% !important; width:0 !important; min-width:0 !important;}
 [class*="st-key-history-item"] [data-testid="stColumn"]:last-child {
     flex:0 0 34px !important; width:34px !important; min-width:34px !important;}
-[class*="st-key-history-item"] [data-testid="stPopover"] button:hover {background:#E7EEF3; color:var(--teal);}
+[class*="st-key-history-item"] [data-testid="stPopover"] button:hover {background:var(--surface-hover); color:var(--teal);}
 [data-testid="stPopoverBody"] {width:176px !important; min-width:176px !important;
     padding:.35rem !important; border-radius:13px !important; box-shadow:0 8px 22px #142D4E18 !important;}
 [data-testid="stPopoverBody"] [data-testid="stButton"] {width:100%;}
@@ -192,8 +315,6 @@ html, body, [class*="css"] {font-family: Inter, ui-sans-serif, system-ui, -apple
 .profile-avatar {display:grid; place-items:center; width:2rem; height:2rem; flex:none;
     border:1px solid #2DD4BF66; border-radius:50%; background:#14B8A61A; color:#16A085;}
 .github-status {margin:.35rem 0 0; color:var(--muted); font-size:.7rem;}
-.st-key-sidebar-github button {width:2.35rem; height:2.35rem; min-height:2.35rem; padding:0;
-    justify-content:center; border-radius:50%;}
 .sidebar-section:not(:first-child) {margin-top:.55rem;}
 .sidebar-section {margin-bottom:.28rem;}
 [class*="st-key-code-block-"] {position:relative;}
@@ -281,24 +402,24 @@ html, body, [class*="css"] {font-family: Inter, ui-sans-serif, system-ui, -apple
     background:var(--teal) !important; color:#fff !important; font-weight:650;}
 [class*="st-key-history-item"] [data-testid="stButton"] button[kind="primary"]:hover {
     background:#116B64 !important;}
-[data-testid="stExpander"] {border:1px solid var(--border); border-radius:12px; background:#fff;}
+[data-testid="stExpander"] {border:1px solid var(--border); border-radius:12px; background:var(--surface);}
 [data-testid="stDownloadButton"] button {background:transparent; border:0; color:var(--muted);
     font-size:.82rem; padding:.35rem .6rem;}
-[data-testid="stDownloadButton"] button:hover {background:#F1F5F9; color:var(--navy);}
+[data-testid="stDownloadButton"] button:hover {background:var(--surface-hover); color:var(--navy);}
 div[class*="st-key-message-actions"] [data-testid="stButton"] button {
-    background:#fff; border:1px solid var(--border); border-radius:9px; color:var(--muted);
+    background:var(--surface); border:1px solid var(--border); border-radius:9px; color:var(--muted);
     font-size:.82rem; padding:.35rem .6rem; min-height:2.25rem;}
 div[class*="st-key-message-actions"] [data-testid="stButton"] button:hover {
-    background:#EFF7F6; border-color:#B8D7D3; color:var(--teal);}
+    background:var(--surface-hover); border-color:#B8D7D3; color:var(--teal);}
 div[class*="st-key-edition-zone"] [data-testid="stButton"] button {
     min-height:2.25rem; border-radius:10px; white-space:nowrap;}
 .pr-header {padding:1.25rem 1.4rem; border:1px solid var(--border); border-radius:16px;
-    background:#fff; margin:.75rem 0 1.5rem;}
+    background:var(--surface); margin:.75rem 0 1.5rem;}
 .pr-header h2 {color:var(--navy); font-size:1.35rem; margin:.2rem 0 .65rem;}
 .pr-meta {color:var(--muted); font-size:.88rem; line-height:1.7;}
 .pr-file-title {color:var(--navy); font-weight:620;}
 [class*="st-key-pr-form"] {max-width:720px; margin:2rem auto; padding:1.5rem;
-    background:#fff; border:1px solid var(--border); border-radius:18px;}
+    background:var(--surface); border:1px solid var(--border); border-radius:18px;}
 @media (max-width: 700px) {
     .block-container {padding:1.2rem .85rem .75rem;}
     .empty-state {margin:4vh auto 0;}
@@ -321,15 +442,18 @@ div[class*="st-key-edition-zone"] [data-testid="stButton"] button {
 </style>
 """, unsafe_allow_html=True)
 
-# The URL query parameter persists the appearance choice across reloads and navigation.
+# The session owns the choice; a valid URL value remains available for shared links.
 if "theme" not in st.session_state:
-    st.session_state.theme = "light" if st.query_params.get("theme") == "light" else "dark"
+    theme_param = st.query_params.get("theme")
+    st.session_state.theme = theme_param if theme_param in {"light", "dark"} else "light"
 if st.session_state.theme == "dark":
     st.markdown("""
     <style>
     :root {
         color-scheme: dark;
         --navy:#E2E8F0; --teal:#2DD4BF; --canvas:#111B2E; --white:#0B1220;
+        --surface:#111B2E; --surface-raised:#162235; --surface-muted:#111B2E;
+        --surface-accent:#0D322F; --surface-hover:#20334A; --border-hover:#35465E;
         --muted:#A7B4C7; --border:#29384E;
         --evidence-mark:#604C20; --evidence-mark-text:#FEF3C7;
     }
@@ -356,26 +480,25 @@ if st.session_state.theme == "dark":
         background:#111B2E !important; border-color:#29384E !important; color:#E2E8F0;
     }
     [data-testid="stPopoverBody"], [data-testid="stPopoverBody"] > div {
-        background:#162235 !important; border-color:#35465E !important; color:#E2E8F0;
+        background:var(--surface-raised) !important; border-color:#35465E !important; color:#E2E8F0;
     }
     [data-testid="stBaseButton-secondary"], [data-testid="stBaseButton-tertiary"],
     [data-testid="stDownloadButton"] button,
     div[class*="st-key-message-actions"] [data-testid="stButton"] button {
-        background:#162235 !important; border-color:#35465E !important; color:#D7E0EC !important;
+        background:var(--surface-raised) !important; border-color:#35465E !important; color:#D7E0EC !important;
     }
     [class*="st-key-code-actions-"] [data-testid="stButton"] button,
     .copy-control button {
-        background:#162235 !important; border-color:#35465E !important; color:#D7E0EC !important;
+        background:var(--surface-raised) !important; border-color:#35465E !important; color:#D7E0EC !important;
     }
     [data-testid="stBaseButton-secondary"]:hover,
-    [data-testid="stBaseButton-tertiary"]:hover {background:#20334A !important;}
+    [data-testid="stBaseButton-tertiary"]:hover {background:var(--surface-hover) !important;}
     [class*="st-key-home-code-card"] [data-testid="stMarkdownContainer"] p,
     [class*="st-key-home-pr-card"] [data-testid="stMarkdownContainer"] p {color:#A7B4C7;}
     .home-card-heading h2, .scope-title {color:#E2E8F0;}
     .home-card-icon {background:#14B8A622; color:#5EEAD4; border-color:#2DD4BF55;}
     .home-card-tags span {background:#0D322F; border-color:#1B5B54; color:#8DE4D9;}
-    .home-card-tags span, .scope-unavailable {color:#A7B4C7;}
-    .scope-note {color:#A7B4C7;}
+    .home-card-tags span {color:#A7B4C7;}
     .sidebar-profile {color:#E2E8F0;}
     .sidebar-footer {border-color:#29384E;}
     [data-testid="stCode"], pre, code {background:#101827 !important; color:#D7E0EC;}
@@ -427,6 +550,8 @@ def filtrer_rapport_par_axes(rapport, axes=None):
         ]
     else:
         resultat["problemes"] = problemes
+    resultat["constats_masques"] = max(
+        len(problemes) - len(resultat["problemes"]), 0)
     return resultat
 
 
@@ -441,15 +566,8 @@ def afficher_options_analyse():
             key="axes_revue",
             label_visibility="collapsed",
         )
-        st.markdown(
-            '<div><span class="scope-unavailable" title="Aucun contrôle de performance dédié '
-            'n’est actuellement produit par le moteur">Optimisations et performance · indisponible</span>'
-            '<span class="scope-unavailable" title="L’application n’exécute pas de tests '
-            'et ne mesure pas la couverture">Tests et couverture · non exécutés</span></div>'
-            '<div class="scope-note">Ces axes filtrent les constats visibles; tous les contrôles '
-            'statiques actuellement pris en charge sont exécutés. Aucun test ni mesure de couverture '
-            'n’est lancé.</div>',
-            unsafe_allow_html=True,
+        st.caption(
+            "Analyse statique uniquement : les tests du code soumis et la couverture ne sont pas évalués."
         )
 
 
@@ -485,7 +603,14 @@ def reference_pr_depuis_saisie(texte):
 
 
 def nouvelle_conversation():
-    return {"id": None, "titre": "", "echanges": [], "epingle": False, "github": {}}
+    return {
+        "id": None,
+        "client_uuid": str(uuid.uuid4()),
+        "titre": "",
+        "echanges": [],
+        "epingle": False,
+        "github": {},
+    }
 
 
 def conversation_depuis_url():
@@ -493,7 +618,7 @@ def conversation_depuis_url():
     if identifiant is None:
         return nouvelle_conversation()
     try:
-        conversation = historique.charger(int(identifiant))
+        conversation = stockage_conversations.charger(int(identifiant))
     except ValueError:
         conversation = None
     if conversation is None:
@@ -508,7 +633,7 @@ if "conv" not in st.session_state:
 if "edition" not in st.session_state:
     st.session_state.edition = None          # {"origine": rang} pendant une modification
 if "interface_mode" not in st.session_state:
-    st.session_state.interface_mode = "home"
+    st.session_state.interface_mode = "code"
 if "pr_error" not in st.session_state:
     st.session_state.pr_error = None
 
@@ -525,7 +650,7 @@ def annuler_edition():
 
 
 def charger_conversation(identifiant):
-    conversation = historique.charger(identifiant)
+    conversation = stockage_conversations.charger(identifiant)
     if conversation is None:
         st.session_state.flash = "Cette conversation n'existe plus."
         return
@@ -610,8 +735,20 @@ def afficher_rapport(r, cle, rang_a_modifier=None):
     """Présente chaque constat avec une preuve reliée au code source."""
     r = preparer_rapport_affichage(r, r.get("code_source"))
     r = filtrer_rapport_par_axes(r)
-    introduction = INTRODUCTION_AVEC_CONSTATS if r["problemes"] else INTRODUCTION_SANS_CONSTAT
+    if r["problemes"]:
+        introduction = INTRODUCTION_AVEC_CONSTATS
+    elif r.get("constats_masques"):
+        introduction = "Aucun constat dans les axes actuellement affichés."
+    else:
+        introduction = INTRODUCTION_SANS_CONSTAT
     st.markdown(introduction)
+    if r.get("langage"):
+        st.caption(f"Langage détecté : {r['langage']}")
+    if r.get("constats_masques"):
+        st.caption(
+            "Le résumé général reflète l'analyse complète; les constats et le bilan final "
+            "suivent le filtre sélectionné."
+        )
     with st.container(key=f"code-status-{cle}"):
         st.markdown("#### État du code")
         if not r.get("analyse_complete", True):
@@ -894,6 +1031,25 @@ def afficher_revue_pull_request(revue):
         f"{bilan.get('fichiers_indisponibles', 0)} indisponibles · "
         f"{bilan.get('fichiers_non_recuperes', 0)} non récupérés"
     )
+    revue_export = dict(revue)
+    revue_export["fichiers"] = [
+        {
+            **fichier,
+            "rapport": (
+                filtrer_rapport_par_axes(fichier["rapport"])
+                if fichier.get("rapport") else None
+            ),
+        }
+        for fichier in fichiers
+    ]
+    st.download_button(
+        "Exporter la revue complète en PDF",
+        data=generer_pdf_revue_pr(revue_export),
+        file_name=f"revue_pr_{revue.get('depot', 'github').replace('/', '_')}_{revue.get('numero', '')}.pdf",
+        mime="application/pdf",
+        key=f"pr-pdf-global-{revue.get('depot', 'github')}-{revue.get('numero', '')}",
+        icon=":material/download:",
+    )
     if revue.get("erreur"):
         st.warning(revue["erreur"])
         if bilan.get("fichiers_non_recuperes"):
@@ -979,7 +1135,7 @@ def traiter_reference_pr(reference):
     conversation["titre"] = historique.generer_titre(
         pr_numero=revue["numero"], pr_titre=revue.get("titre"))
     conversation["github"] = {"pr_review": revue}
-    conversation["id"] = historique.enregistrer(conversation)
+    conversation["id"] = stockage_conversations.enregistrer(conversation)
     st.session_state.conv = conversation
     st.query_params["conversation"] = str(conversation["id"])
     st.session_state.interface_mode = "home"
@@ -1111,7 +1267,7 @@ def ajouter_echange(echange):
             langage=echange.get("code_langage", ""),
             problemes=(echange.get("rapport") or {}).get("problemes"),
         )
-    conv["id"] = historique.enregistrer(conv)
+    conv["id"] = stockage_conversations.enregistrer(conv)
     st.query_params["conversation"] = str(conv["id"])
 
 
@@ -1144,11 +1300,28 @@ def traiter_envoi(code, nom_importe, origine=None, langage=None):
                                "langage": rapport["langage"], "code_langage": rapport["code_langage"],
                                "nb_lignes": rapport["nb_lignes"], "rapport": rapport, "erreur": None}
                 except ErreurAnalyse as erreur:
-                    echange = _echange_erreur(code, nb_lignes, str(erreur), nom_importe or "code")
-                    echange["langage_a_choisir"] = isinstance(erreur, LangageNonReconnu)
-                except Exception as erreur:   # erreur inattendue : message simple
+                    if isinstance(erreur, LangageNonReconnu) and not ressemble_a_du_code(code):
+                        message = (
+                            "Ce message ne semble pas contenir d'extrait de code. "
+                            "CodeLens AI analyse du code; les questions générales ne sont pas prises en charge."
+                        )
+                    else:
+                        message = str(erreur)
                     echange = _echange_erreur(
-                        code, nb_lignes, f"Une erreur inattendue est survenue : {erreur}", nom_importe or "code")
+                        code, nb_lignes, message, nom_importe or "code")
+                    echange["langage_a_choisir"] = (
+                        isinstance(erreur, LangageNonReconnu)
+                        and ressemble_a_du_code(code)
+                    )
+                except Exception:
+                    logging.exception("Erreur inattendue pendant l'analyse locale")
+                    echange = _echange_erreur(
+                        code,
+                        nb_lignes,
+                        "Une erreur interne est survenue pendant l'analyse. "
+                        "Aucune donnée interne n'a été exposée.",
+                        nom_importe or "code",
+                    )
                 statut.update(label="Analyse terminée", state="complete", expanded=False)
 
     if origine is None:
@@ -1164,7 +1337,7 @@ def traiter_envoi(code, nom_importe, origine=None, langage=None):
             "versions": [*precedent.get("versions", []), archive],
         })
         echanges[origine] = echange
-        conv["id"] = historique.enregistrer(conv)
+        conv["id"] = stockage_conversations.enregistrer(conv)
         st.query_params["conversation"] = str(conv["id"])
     st.session_state.flash = "Analyse terminée."
     st.session_state.defiler = "resultat" if echange.get("langage_a_choisir") else "composer"
@@ -1276,7 +1449,7 @@ def afficher_ligne_historique(conversation, actif):
                             st.error("Le titre ne peut pas être vide.")
                         elif nom_technique:
                             st.error("Choisissez un titre descriptif plutôt qu'un nom de fichier ou de fonction.")
-                        elif historique.renommer(identifiant, valeur):
+                        elif stockage_conversations.renommer(identifiant, valeur):
                             if st.session_state.conv.get("id") == identifiant:
                                 st.session_state.conv["titre"] = valeur
                                 st.session_state.conv["titre_personnalise"] = True
@@ -1293,7 +1466,7 @@ def afficher_ligne_historique(conversation, actif):
                         f"Supprimer « {conversation['titre']} » ? Les codes et rapports associés seront aussi supprimés.")
                     if st.button("Confirmer la suppression", key=f"history-confirm-delete-{identifiant}",
                                  type="primary", width="stretch"):
-                        historique.supprimer(identifiant)
+                        stockage_conversations.supprimer(identifiant)
                         st.session_state.pop("action_historique", None)
                         if st.session_state.conv.get("id") == identifiant:
                             st.session_state.conv = nouvelle_conversation()
@@ -1314,7 +1487,7 @@ def afficher_ligne_historique(conversation, actif):
                     action_epingle = "Désépingler" if conversation["epingle"] else "Épingler"
                     if st.button(action_epingle, key=f"history-pin-{identifiant}",
                                  icon=":material/push_pin:", width="stretch"):
-                        historique.basculer_epingle(identifiant)
+                        stockage_conversations.basculer_epingle(identifiant)
                         st.rerun()
                     if st.button("Supprimer", key=f"history-delete-{identifiant}",
                                  icon=":material/delete:", type="tertiary", width="stretch"):
@@ -1336,6 +1509,37 @@ def afficher_accueil():
         f'<div class="empty-state"><h1>{titre}</h1><p>{description}</p></div>',
         unsafe_allow_html=True,
     )
+    if not utilisateur_connecte:
+        connexion_disponible = auth0_configure and authlib_disponible
+        ticket_transfert = st.session_state.get("_codelens_transfer_ticket")
+        if ticket_transfert:
+            st.warning(
+                "Copiez ce code temporaire avant de continuer. Il expire dans 10 minutes "
+                "et permet de transférer vos conversations vers un seul compte."
+            )
+            st.code(ticket_transfert)
+            st.button(
+                "J'ai copié le code — continuer vers Auth0",
+                key="continue-auth0-transfer",
+                on_click=poursuivre_connexion_auth0,
+                type="primary",
+                disabled=not connexion_disponible,
+            )
+        else:
+            st.button(
+                "Se connecter",
+                key="main-login",
+                on_click=ouvrir_connexion_auth0 if connexion_disponible else None,
+                disabled=not connexion_disponible,
+            )
+        if st.session_state.get("_codelens_transfer_error"):
+            st.warning(st.session_state.pop("_codelens_transfer_error"))
+        if not connexion_disponible:
+            st.caption("La connexion Auth0 n'est pas disponible sur cette installation.")
+        st.caption(
+            "Vous êtes en mode invité. Le chat est temporaire; une conversation en cours peut ne pas "
+            "être conservée après la redirection vers Auth0."
+        )
     if st.session_state.interface_mode != "home":
         afficher_options_analyse()
         return
@@ -1404,6 +1608,8 @@ with st.sidebar:
             st.rerun()
     if st.button("Nouvelle analyse", type="primary", width="stretch", icon=":material/add:"):
         st.session_state.conv = nouvelle_conversation()
+        st.session_state.pop("_codelens_transfer_ticket", None)
+        st.session_state.pop("_codelens_transfer_error", None)
         st.query_params.pop("conversation", None)
         st.session_state.edition = None
         st.session_state.defiler = "composer"
@@ -1411,7 +1617,7 @@ with st.sidebar:
         st.session_state.pr_error = None
         st.rerun()
     st.markdown('<div class="sidebar-section">Historique</div>', unsafe_allow_html=True)
-    conversations = historique.lister()
+    conversations = stockage_conversations.lister()
     groupes = historique.grouper_conversations(conversations)
     with st.container(key="history-list"):
         if not conversations:
@@ -1423,29 +1629,78 @@ with st.sidebar:
             for conversation in elements:
                 afficher_ligne_historique(conversation, conversation["id"] == conv.get("id"))
     with st.container(key="sidebar-footer"):
-        footer_profile, footer_github = st.columns([1, 0.28], vertical_alignment="center")
+        footer_profile, footer_action = st.columns([1, 0.28], vertical_alignment="center")
         with footer_profile:
+            if utilisateur_connecte:
+                nom_utilisateur = (
+                    st.user.get("name")
+                    or st.user.get("email")
+                    or identite_utilisateur[1]
+                )
+            else:
+                nom_utilisateur = "Invité · temporaire"
             st.markdown(
                 '<div class="sidebar-profile"><span class="profile-avatar">CL</span>'
-                '<span>Analyse locale</span></div>',
+                f'<span>{html.escape(str(nom_utilisateur))}</span></div>',
                 unsafe_allow_html=True,
             )
-        with footer_github:
-            if st.button(
-                "", key="sidebar-github", icon=":material/merge_type:",
-                help="Analyser une Pull Request GitHub", type="tertiary",
-            ):
-                st.session_state.interface_mode = "pr"
-                st.session_state.pr_error = None
-                st.rerun()
-        statut_github = (
-            "Jeton GitHub configuré · dépôts publics disponibles"
-            if os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
-            else "GitHub · dépôts publics disponibles"
-        )
-        st.markdown(f'<div class="github-status">{statut_github}</div>', unsafe_allow_html=True)
+        with footer_action:
+            if utilisateur_connecte:
+                st.button(
+                    "",
+                    key="sidebar-logout",
+                    icon=":material/logout:",
+                    help="Se déconnecter",
+                    type="tertiary",
+                    on_click=deconnecter,
+                )
+            else:
+                st.button(
+                    "",
+                    key="sidebar-login",
+                    icon=":material/login:",
+                    help="Se connecter / Créer un compte",
+                    type="tertiary",
+                    on_click=ouvrir_connexion_auth0 if auth0_configure and authlib_disponible else None,
+                    disabled=not (auth0_configure and authlib_disponible),
+                )
+
+if utilisateur_connecte and stockage_conversations.avertissement:
+    st.warning(stockage_conversations.avertissement)
 
 # ------------------------------------------------------------------ contenu de la conversation
+if st.session_state.pop("_codelens_clear_transfer_code", False):
+    st.session_state.pop("guest-transfer-code", None)
+
+if utilisateur_connecte:
+    with st.expander("Importer des conversations invitées"):
+        st.caption(
+            "Collez le code temporaire copié avant la connexion. Il ne fonctionne "
+            "qu'une fois, expire après 10 minutes et est lié à votre compte Auth0 "
+            "dès la première tentative."
+        )
+        with st.form("guest-transfer-import"):
+            code_transfert = st.text_input(
+                "Code de transfert", type="password", key="guest-transfer-code"
+            )
+            lancer_transfert = st.form_submit_button("Transférer vers mon historique")
+        if lancer_transfert:
+            try:
+                coffre = creer_coffre_transfert()
+                nombre_transfere = coffre.importer(
+                    code_transfert,
+                    identite_utilisateur,
+                    stockage_conversations.importer_conversation,
+                )
+            except ConversationStorageError as erreur:
+                st.error(str(erreur))
+            else:
+                st.session_state["_codelens_clear_transfer_code"] = True
+                st.success(
+                    f"{nombre_transfere} conversation(s) transférée(s) vers votre historique."
+                )
+                st.rerun()
+
 echanges = conv["echanges"]
 limite_atteinte = len(echanges) >= MAX_REQUETES
 mode_pr = st.session_state.interface_mode == "pr"

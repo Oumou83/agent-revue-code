@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 import requests
 
 API_GITHUB = "https://api.github.com"
-HOTES_GITHUB_FICHIERS = {"github.com", "raw.githubusercontent.com"}
+HOTES_GITHUB_FICHIERS = {"raw.githubusercontent.com"}
 TAILLE_MAX_FICHIER = 2 * 1024 * 1024
 TAILLE_PAGE_PR = 100
 MAX_FICHIERS_PR = 100
@@ -58,9 +58,10 @@ def recuperer_pull_request(depot, numero_pr):
     return reponse.json()
 
 
-def recuperer_fichiers_modifies(depot, numero_pr):
-    """Retourne les fichiers modifiés, sans dépasser la limite de revue locale."""
+def recuperer_fichiers_modifies(depot, numero_pr, limite=None):
+    """Retourne les fichiers modifiés, sans dépasser une limite locale explicite."""
     url = f"{API_GITHUB}/repos/{depot}/pulls/{numero_pr}/files"
+    limite = MAX_FICHIERS_PR if limite is None else max(1, int(limite))
     fichiers = []
     page = 1
     while True:
@@ -70,9 +71,9 @@ def recuperer_fichiers_modifies(depot, numero_pr):
         resultat = reponse.json()
         if not isinstance(resultat, list):
             raise ValueError("GitHub a renvoyé une liste de fichiers invalide.")
-        if len(fichiers) + len(resultat) > MAX_FICHIERS_PR:
+        if len(fichiers) + len(resultat) > limite:
             raise ValueError(
-                f"La Pull Request dépasse la limite de {MAX_FICHIERS_PR} fichiers par analyse locale.")
+                f"La Pull Request dépasse la limite de {limite} fichiers par analyse locale.")
         fichiers.extend(resultat)
         if len(resultat) < TAILLE_PAGE_PR:
             return fichiers

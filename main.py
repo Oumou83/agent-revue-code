@@ -15,7 +15,7 @@ def main():
     numero_pr = os.environ["PR_NUMBER"]
     print(f"Analyse de la pull request n°{numero_pr} du dépôt {depot}...")
 
-    fichiers = recuperer_fichiers_modifies(depot, numero_pr)
+    fichiers = recuperer_fichiers_modifies(depot, numero_pr, limite=500)
     a_analyser = [f["filename"] for f in fichiers
                   if f.get("status") != "removed" and langage_depuis_nom(f["filename"])
                   and os.path.exists(f["filename"])]
